@@ -52,6 +52,8 @@ model User {
   freeStockReservations FreeStockReservation[] @relation("FreeStockReservedBy")
   freeStockReleases     FreeStockReservation[] @relation("FreeStockReleasedBy")
   ibdPrintUploads       IbdPrintUpload[]
+  locationAuditsCreated LocationAudit[]
+  locationAuditBins     LocationAuditBin[]
 
 }
 
@@ -1044,6 +1046,10 @@ model Location {
   plantCode     String
   masterBarcode String       @db.VarChar(15)
   rackNumber    String
+  createdAt     DateTime?    @default(now()) @db.Timestamptz(3)
+  createdBy     String?
+  updatedAt     DateTime?    @updatedAt @db.Timestamptz(3)
+  updatedBy     String?
   rack          LocationRack @relation(fields: [plantCode, masterBarcode], references: [plantCode, masterBarcode], onDelete: Restrict, onUpdate: Restrict)
 
   @@id([plantCode, rackNumber])
@@ -1055,8 +1061,59 @@ model LocationRack {
   masterBarcode String     @unique @db.VarChar(15)
   plantCode     String
   rackKey       String
+  createdAt     DateTime?  @default(now()) @db.Timestamptz(3)
+  createdBy     String?
+  updatedAt     DateTime?  @updatedAt @db.Timestamptz(3)
+  updatedBy     String?
   levels        Location[]
 
   @@unique([plantCode, rackKey])
   @@unique([plantCode, masterBarcode])
+}
+
+model LocationAudit {
+  id            Int                @id @default(autoincrement())
+  auditNo       String             @unique @db.VarChar(40)
+  auditName     String             @db.VarChar(255)
+  plantCode     String
+  fileName      String             @db.VarChar(500)
+  status        String             @default("ASSIGNED") @db.VarChar(40)
+  createdById   Int?
+  createdByName String
+  createdAt     DateTime           @default(now()) @db.Timestamptz(3)
+  createdBy     User?              @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  bins          LocationAuditBin[]
+
+  @@index([status, createdAt])
+  @@index([createdAt, id])
+}
+
+model LocationAuditBin {
+  id             Int                          @id @default(autoincrement())
+  auditId        Int
+  storageBin     String
+  masterBarcode  String                       @db.VarChar(15)
+  operatorId     Int?
+  operatorName   String
+  downloadedAt   DateTime?                    @db.Timestamptz(3)
+  uploadedAt     DateTime?                    @db.Timestamptz(3)
+  submissionId  String?                      @db.VarChar(36)
+  scanResult     Json?
+  audit          LocationAudit                @relation(fields: [auditId], references: [id], onDelete: Cascade)
+  operator       User?                        @relation(fields: [operatorId], references: [id], onDelete: SetNull)
+  expectedOrders LocationAuditExpectedOrder[]
+
+  @@unique([auditId, storageBin])
+  @@index([operatorId])
+}
+
+model LocationAuditExpectedOrder {
+  id         Int              @id @default(autoincrement())
+  binId      Int
+  rowNumber  Int
+  soNo       String           @db.VarChar(255)
+  ydNumber   String?          @db.VarChar(255)
+  bin        LocationAuditBin @relation(fields: [binId], references: [id], onDelete: Cascade)
+
+  @@unique([binId, rowNumber])
 }

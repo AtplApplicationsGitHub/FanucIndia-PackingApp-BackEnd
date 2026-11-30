@@ -8,6 +8,7 @@ import { ReconciliationModule } from './reconciliation/reconciliation.module';
 import { AuditController } from './audit.controller';
 import { AuditMobileController } from './audit-mobile.controller';
 import { AuditService } from './audit.service';
+import { LocationAuditModule } from './location-audit/location-audit.module';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { AuditService } from './audit.service';
     ReconciliationModule,
     FreeStockModule,
     IbdPrintModule,
+    LocationAuditModule,
   ],
   controllers: [AuditController, AuditMobileController],
   providers: [AuditService],

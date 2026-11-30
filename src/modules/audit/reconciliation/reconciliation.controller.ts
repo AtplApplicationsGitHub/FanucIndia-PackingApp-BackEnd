@@ -42,7 +42,7 @@ export class ReconciliationController {
   @Get(':auditType/:id')
   @ApiOperation({
     summary:
-      'Audit reconciliation summary: cards (incl. line and quantity accuracy), location-wise variance, pill, canReview / canClose. Lines come from GET .../lines. IN_PROGRESS = uploaded locations only, read-only.',
+      'Audit reconciliation summary for BOM and Cycle Count. For Location Audit Phase A, returns read-only assignment details, expected SOs and YDs by bin, and canReview/canClose set to false.',
   })
   @ApiParam({
     name: 'auditType',
@@ -51,7 +51,7 @@ export class ReconciliationController {
   @ApiParam({ name: 'id', type: Number })
   @ApiResponse({
     status: 200,
-    description: 'Reconciliation detail fetched successfully',
+    description: 'Audit detail fetched successfully',
   })
   @ApiResponse({
     status: 404,
@@ -68,7 +68,7 @@ export class ReconciliationController {
   @ApiOperation({
     summary:
       'Audit lines for the Discrepancy table, filtered and paged on the server (search, storage bin, category, status). ' +
-      'Works for IN_PROGRESS audits too (read-only): locations not uploaded yet come back with pending = true.',
+      'Works for IN_PROGRESS BOM and Cycle Count audits too. Location Audit Phase A exposes expected orders in the detail endpoint.',
   })
   @ApiParam({
     name: 'auditType',
@@ -77,7 +77,7 @@ export class ReconciliationController {
   @ApiParam({ name: 'id', type: Number })
   @ApiResponse({ status: 200, description: 'One page of audit lines + pagination' })
   @ApiResponse({ status: 404, description: 'Audit not found' })
-  @ApiResponse({ status: 409, description: 'Audit not downloaded to the handheld yet' })
+  @ApiResponse({ status: 409, description: 'No scan results are available for the requested audit.' })
   lines(
     @Param('auditType') auditType: string,
     @Param('id', ParseIntPipe) id: number,

@@ -25,10 +25,10 @@ export class AuditOperatorsService {
     };
   }
 
-  async checkOperatorIds(ids: number[]) {
+  async checkOperatorIds(ids: number[], db: Pick<PrismaService, 'user'> = this.prisma) {
     const unique = [...new Set(ids)];
     const users = unique.length
-      ? await this.prisma.user.findMany({
+      ? await db.user.findMany({
           where: { id: { in: unique } },
           select: { id: true, name: true, role: true },
         })

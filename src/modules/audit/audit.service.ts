@@ -1,5 +1,7 @@
 import { CycleCountAuditService } from './cycle-count/cycle-count-audit.service';
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException, ConflictException, Injectable, NotFoundException, NotImplementedException,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma.service';
 import { getIstTimestampRange } from '../../common/utils/date-only.util';
 import { AuditOperatorsService } from './shared/audit-operators.service';
@@ -18,6 +20,7 @@ import {
 import { QueryAuditStatusCountsDto } from './dto/query-audit-status-counts.dto';
 import { QueryAuditListDto } from './dto/query-audit-list.dto';
 import { BomAuditService } from './bom-completeness/bom-audit.service';
+import { LocationAuditService } from './location-audit/location-audit.service';
 
 type AuditCountWhere = {
   status: AuditStatus;
@@ -43,7 +46,7 @@ type AuditListSourceRow = {
   auditNo: string;
   auditName: string;
   status: string;
-  operatorId: number;
+  operatorId: number | null;
   operatorName: string;
   createdByName: string;
   createdAt: Date;
@@ -52,6 +55,11 @@ type AuditListSourceRow = {
 };
 
 const REPORT_READY_STATUSES: string[] = [AUDIT_STATUS.RECONCILIATION_PENDING, AUDIT_STATUS.CLOSED];
+const DELETABLE_AUDIT_TYPES: AuditType[] = [
+  AUDIT_TYPE.BOM_COMPLETENESS,
+  AUDIT_TYPE.CYCLE_COUNT,
+  AUDIT_TYPE.LOCATION_AUDIT,
+];
 
 @Injectable()
 export class AuditService {
@@ -62,11 +70,12 @@ export class AuditService {
     private readonly prisma: PrismaService,
     private readonly bomAudits: BomAuditService,
     private readonly cycleCountAudits: CycleCountAuditService,
+    private readonly locationAudits: LocationAuditService,
   ) {
     this.counters = {
       [AUDIT_TYPE.BOM_COMPLETENESS]: (where) => this.prisma.bomAudit.count({ where }),
       [AUDIT_TYPE.CYCLE_COUNT]: (where) => this.prisma.cycleCountAudit.count({ where }),
-      [AUDIT_TYPE.LOCATION_AUDIT]: null, // TODO: Location Audit module (next)
+      [AUDIT_TYPE.LOCATION_AUDIT]: null,
       [AUDIT_TYPE.FREE_STOCK]: null, // TODO: Free Stock / 4th Axis module (next)
     };
   }
@@ -95,7 +104,11 @@ export class AuditService {
 
     const data = await Promise.all(
       types.map(async (auditType) => {
-        const counter = this.counters[auditType];
+        const counter = auditType === AUDIT_TYPE.LOCATION_AUDIT
+          ? (where: AuditCountWhere) => this.prisma.locationAudit.count({
+            where: { status: where.status, createdAt: where.createdAt },
+          })
+          : this.counters[auditType];
         const values = await Promise.all(
           AUDIT_STATUS_VALUES.map((status) =>
             counter ? counter({ status, ...(createdAt ? { createdAt } : {}) }) : Promise.resolve(0),
@@ -130,7 +143,7 @@ export class AuditService {
 
   async listAudits(query: QueryAuditListDto) {
     const auditType = (query.auditType ?? AUDIT_TYPE.CYCLE_COUNT) as AuditType;
-    this.resolveCreatedAtRange(query.fromDate, query.toDate);
+    const createdAt = this.resolveCreatedAtRange(query.fromDate, query.toDate);
 
     const filters: AuditListFilters = {
       search: query.search,
@@ -179,6 +192,17 @@ export class AuditService {
         statusCounts = result.statusCounts;
         break;
       }
+      case AUDIT_TYPE.LOCATION_AUDIT: {
+        const result = await this.locationAudits.findAll({ ...filters, createdAt });
+        rows = result.data.map((audit) => this.toListRow(auditType, audit, {
+          fileName: audit.fileName,
+          plantCode: audit.plantCode,
+          expectedOrderCount: audit.expectedOrderCount,
+        }));
+        pagination = result.pagination;
+        statusCounts = result.statusCounts;
+        break;
+      }
       default:
         available = false;
     }
@@ -211,7 +235,7 @@ export class AuditService {
       createdAt: row.createdAt,
       actions: {
         canReassign: (auditType === AUDIT_TYPE.BOM_COMPLETENESS || auditType === AUDIT_TYPE.CYCLE_COUNT) && editable,
-        canDelete: auditType === AUDIT_TYPE.BOM_COMPLETENESS && editable,
+        canDelete: DELETABLE_AUDIT_TYPES.includes(auditType) && editable,
         canDownloadReport:
           (auditType === AUDIT_TYPE.BOM_COMPLETENESS || auditType === AUDIT_TYPE.CYCLE_COUNT) && REPORT_READY_STATUSES.includes(row.status),
       },
@@ -219,9 +243,60 @@ export class AuditService {
     };
   }
 
+  async removeAudit(auditType: AuditType, id: number, actor: { userId: number; name: string }) {
+    if (!DELETABLE_AUDIT_TYPES.includes(auditType)) {
+      throw new NotImplementedException('Audit deletion is unavailable for this audit type.');
+    }
+    if (auditType === AUDIT_TYPE.BOM_COMPLETENESS) return this.bomAudits.remove(id, actor);
+
+    const query = { where: { id }, select: { id: true, auditNo: true, status: true } };
+    const isLocation = auditType === AUDIT_TYPE.LOCATION_AUDIT;
+    const readAudit = () => isLocation
+      ? this.prisma.locationAudit.findUnique(query)
+      : this.prisma.cycleCountAudit.findUnique(query);
+    const notFound = () => new NotFoundException({
+      code: 'AUDIT_NOT_FOUND',
+      message: `${AUDIT_TYPE_LABELS[auditType]} with ID ${id} was not found.`,
+    });
+    const notDeletable = (status: string) => new ConflictException({
+      code: 'AUDIT_NOT_DELETABLE',
+      message: `Only ASSIGNED audits can be deleted. This audit is ${status}.`,
+    });
+
+    const audit = await readAudit();
+    if (!audit) throw notFound();
+    if (audit.status !== AUDIT_STATUS.ASSIGNED) throw notDeletable(audit.status);
+
+    // A simultaneous handheld download can change the status after the first read.
+    const args = { where: { id, status: AUDIT_STATUS.ASSIGNED } };
+    const deleted = isLocation
+      ? await this.prisma.locationAudit.deleteMany(args)
+      : await this.prisma.cycleCountAudit.deleteMany(args);
+    if (!deleted.count) {
+      const latest = await readAudit();
+      if (!latest) throw notFound();
+      throw notDeletable(latest.status);
+    }
+    return {
+      message: `${AUDIT_TYPE_LABELS[auditType]} ${audit.auditNo} deleted permanently.`,
+      data: { id: audit.id, auditNo: audit.auditNo },
+    };
+  }
+
   async getMyTaskCounts(operatorId: number) {
     const data = await Promise.all(
       AUDIT_TYPE_VALUES.map(async (auditType) => {
+        if (auditType === AUDIT_TYPE.LOCATION_AUDIT) {
+          const [assigned, inProgress] = await Promise.all(
+            [null, { not: null }].map((downloadedAt) => this.prisma.locationAudit.count({
+              where: {
+                status: { in: AUDIT_OPERATOR_OPEN_STATUSES },
+                bins: { some: { operatorId, uploadedAt: null, downloadedAt } },
+              },
+            })),
+          );
+          return { auditType, label: AUDIT_TYPE_LABELS[auditType], available: true, assigned, inProgress, total: assigned + inProgress };
+        }
         const counter = this.counters[auditType];
         const [assigned, inProgress] = counter
           ? await Promise.all([

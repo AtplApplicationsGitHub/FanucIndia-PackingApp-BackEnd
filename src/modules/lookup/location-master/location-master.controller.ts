@@ -8,6 +8,7 @@ import {
   HttpStatus,
   Post,
   Query,
+  Req,
   StreamableFile,
   UploadedFile,
   UseInterceptors,
@@ -15,6 +16,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../../auth/roles.decorator';
+import { AuthRequest } from '../../auth/types/auth-request.type';
 import { extname } from 'node:path';
 import { DeleteLocationQueryDto, LocationMasterQueryDto } from './location-master.dto';
 import { readLocationWorkbook } from './location-master.excel';
@@ -46,7 +48,7 @@ export class LocationMasterController {
   @Get()
   @ApiOperation({
     summary: 'List racks with their rack numbers',
-    description: 'Pagination counts racks. Each result contains id, plantCode, masterBarcode, and rackNumbers, which is empty for racks with no levels.',
+    description: 'Pagination counts racks. Each rack returns id, plantCode, masterBarcode, createdAt, createdBy, rackNumbers, and levels. Each level contains rackNumber, createdAt, and createdBy. Creation fields are null for records created before tracking was added.',
   })
   list(@Query() query: LocationMasterQueryDto) {
     return this.service.list(query);
@@ -90,9 +92,9 @@ export class LocationMasterController {
     summary: 'Revalidate and insert new rack levels atomically',
     description: 'Send the same workbook used for preview. Invalid batches return 400 with the current preview in details.',
   })
-  async import(@UploadedFile() file?: Express.Multer.File) {
+  async import(@Req() req: AuthRequest, @UploadedFile() file?: Express.Multer.File) {
     if (!file) throw new BadRequestException('Upload an Excel file in the file field.');
-    return this.service.import(await readLocationWorkbook(file.buffer));
+    return this.service.import(await readLocationWorkbook(file.buffer), req.user.name);
   }
 
   @Delete()

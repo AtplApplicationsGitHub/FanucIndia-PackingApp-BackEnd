@@ -1,0 +1,56 @@
+import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Req } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
+import { IsArray, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { AuthRequest } from '../../auth/types/auth-request.type';
+import { Roles } from '../../auth/roles.decorator';
+import { LocationAuditMobileService } from './location-audit-mobile.service';
+
+class SubmitLocationBinDto {
+  @ApiProperty({ example: '111111111111111' })
+  @IsString()
+  @Matches(/^[A-Za-z0-9]{15}$/)
+  masterBarcode!: string;
+
+  @ApiProperty({ example: '97b6e547-217b-4aca-b5be-0fc984a20db9' })
+  @IsUUID('4')
+  submissionId!: string;
+
+  @ApiProperty({ type: [String], example: ['5334', 'YD24006-26'] })
+  @IsArray()
+  @IsString({ each: true })
+  @MaxLength(255, { each: true })
+  @Matches(/^[^\x00-\x1f\x7f]*\S[^\x00-\x1f\x7f]*$/, { each: true })
+  codes!: string[];
+}
+
+@ApiTags('Location Audit - Handheld')
+@ApiBearerAuth()
+@Roles('USER')
+@Controller('location-audit/mobile')
+export class LocationAuditMobileController {
+  constructor(private readonly mobile: LocationAuditMobileService) {}
+
+  @Get('my-tasks')
+  @ApiOperation({ summary: 'List audits with pending bins assigned to the signed-in operator' })
+  myTasks(@Req() req: AuthRequest) {
+    return this.mobile.myTasks(Number(req.user.userId));
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Download assigned bins and expected orders. First download locks audit deletion.' })
+  download(@Param('id', ParseIntPipe) id: number, @Req() req: AuthRequest) {
+    return this.mobile.download(id, Number(req.user.userId));
+  }
+
+  @Post(':id/bins/:binId/submit')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Submit a completed bin. Retry with the same submission ID and scan codes.' })
+  submit(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('binId', ParseIntPipe) binId: number,
+    @Body() dto: SubmitLocationBinDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.mobile.submit(id, binId, Number(req.user.userId), dto);
+  }
+}

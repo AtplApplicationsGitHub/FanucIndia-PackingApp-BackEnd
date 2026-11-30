@@ -76,18 +76,20 @@ export class LocationMasterService {
           id: true,
           plantCode: true,
           masterBarcode: true,
+          createdAt: true,
+          createdBy: true,
           levels: {
             orderBy: { rackNumber: 'asc' },
-            select: { rackNumber: true },
+            select: { rackNumber: true, createdAt: true, createdBy: true },
           },
         },
       }),
       this.prisma.locationRack.count({ where }),
     ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
-    const data = racks.map(({ levels, ...rack }) => ({
+    const data = racks.map((rack) => ({
       ...rack,
-      rackNumbers: levels.map((level) => level.rackNumber),
+      rackNumbers: rack.levels.map((level) => level.rackNumber),
     }));
     return { data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
   }
@@ -112,7 +114,7 @@ export class LocationMasterService {
     return preview;
   }
 
-  async import(rows: LocationUploadRow[]) {
+  async import(rows: LocationUploadRow[], createdBy: string) {
     return this.prisma.$transaction(async (tx) => {
       // Wait for any other import before taking the validation snapshot.
       await tx.$executeRaw`LOCK TABLE "LocationRack", "Location" IN SHARE ROW EXCLUSIVE MODE`;
@@ -127,11 +129,15 @@ export class LocationMasterService {
       }
 
       for (let i = 0; i < newRacks.length; i += BATCH_SIZE) {
-        await tx.locationRack.createMany({ data: batch(newRacks, i) });
+        await tx.locationRack.createMany({
+          data: batch(newRacks, i).map((rack) => ({ ...rack, createdBy, updatedAt: null })),
+        });
       }
 
       for (let i = 0; i < additions.length; i += BATCH_SIZE) {
-        await tx.location.createMany({ data: batch(additions, i) });
+        await tx.location.createMany({
+          data: batch(additions, i).map((level) => ({ ...level, createdBy, updatedAt: null })),
+        });
       }
       return { counts: preview.counts };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
