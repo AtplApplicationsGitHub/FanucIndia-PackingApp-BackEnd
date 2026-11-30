@@ -1052,22 +1052,20 @@ model Location {
   updatedBy     String?
   rack          LocationRack @relation(fields: [plantCode, masterBarcode], references: [plantCode, masterBarcode], onDelete: Restrict, onUpdate: Restrict)
 
-  @@id([plantCode, rackNumber])
-  @@index([plantCode, masterBarcode])
+  @@id([plantCode, masterBarcode, rackNumber])
+  @@index([plantCode, rackNumber])
 }
 
 model LocationRack {
   id            Int        @id @default(autoincrement())
   masterBarcode String     @unique @db.VarChar(15)
   plantCode     String
-  rackKey       String
   createdAt     DateTime?  @default(now()) @db.Timestamptz(3)
   createdBy     String?
   updatedAt     DateTime?  @updatedAt @db.Timestamptz(3)
   updatedBy     String?
   levels        Location[]
 
-  @@unique([plantCode, rackKey])
   @@unique([plantCode, masterBarcode])
 }
 

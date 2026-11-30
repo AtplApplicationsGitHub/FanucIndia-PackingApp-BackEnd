@@ -35,4 +35,13 @@ export class DeleteLocationQueryDto {
   @IsNotEmpty()
   @Matches(/^[^\0]+$/)
   rackNumber!: string;
+
+  @ApiPropertyOptional({
+    example: '111111111111111',
+    description: 'Required when the same Rack Number appears under several master barcodes in this plant.',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9]{15}$/)
+  masterBarcode?: string;
 }

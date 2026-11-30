@@ -100,8 +100,8 @@ export class LocationMasterController {
   @Delete()
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
-    summary: 'Delete one rack level by Plant Code and Rack Number',
-    description: 'The rack and its barcode assignment are retained even when its last level is removed.',
+    summary: 'Delete one rack mapping from a master barcode',
+    description: 'Send Plant Code, Rack Number, and Master Barcode. Master Barcode may be omitted for a single match. Multiple matches without it return 409. The master barcode remains after its last rack is removed.',
   })
   async deleteLevel(@Query() query: DeleteLocationQueryDto): Promise<void> {
     await this.service.deleteLevel(query);
