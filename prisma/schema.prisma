@@ -1053,6 +1053,7 @@ model Location {
   rack          LocationRack @relation(fields: [plantCode, masterBarcode], references: [plantCode, masterBarcode], onDelete: Restrict, onUpdate: Restrict)
 
   @@id([plantCode, masterBarcode, rackNumber])
+  // A SQL unique index on (plantCode, lower(rackNumber)) enforces case-insensitive bin uniqueness.
   @@index([plantCode, rackNumber])
 }
 

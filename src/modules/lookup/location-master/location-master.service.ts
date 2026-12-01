@@ -2,12 +2,12 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { DeleteLocationQueryDto, LocationMasterQueryDto } from './location-master.dto';
-import { createLocationWorkbook, LocationUploadRow, LocationWorkbookEntry } from './location-master.excel';
+import { createLocationWorkbook, LocationUploadRow } from './location-master.excel';
 
 const BATCH_SIZE = 500;
 
-function locationKey({ plantCode, masterBarcode, rackNumber }: LocationWorkbookEntry): string {
-  return JSON.stringify([plantCode, masterBarcode, rackNumber]);
+function locationKey({ plantCode, rackNumber }: Pick<LocationUploadRow, 'plantCode' | 'rackNumber'>): string {
+  return JSON.stringify([plantCode, rackNumber.toUpperCase()]);
 }
 
 function batch<T>(items: T[], start: number): T[] {
@@ -167,7 +167,7 @@ export class LocationMasterService {
     for (const group of byLocation.values()) {
       if (group.length < 2) continue;
       for (const row of group) {
-        row.errors.push('This Plant Code, Master Barcode and Rack Number combination appears more than once in the workbook.');
+        row.errors.push(`Rack Number ${row.rackNumber} in plant ${row.plantCode} appears more than once in the workbook.`);
       }
     }
 
@@ -198,24 +198,31 @@ export class LocationMasterService {
     }
 
     const candidates = validRows.filter((row) => !row.errors.length)
-      .map(({ plantCode, masterBarcode, rackNumber }) => ({ plantCode, masterBarcode, rackNumber }));
-    const savedLocations = new Set<string>();
+      .map(({ plantCode, rackNumber }) => ({
+        plantCode,
+        rackNumber: { in: [rackNumber], mode: 'insensitive' as const },
+      }));
+    const savedBarcodes = new Map<string, string>();
     for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
       const levels = await tx.location.findMany({
         where: { OR: batch(candidates, i) },
         select: { plantCode: true, masterBarcode: true, rackNumber: true },
       });
-      for (const level of levels) savedLocations.add(locationKey(level));
+      for (const level of levels) savedBarcodes.set(locationKey(level), level.masterBarcode);
     }
 
     const additions: Prisma.LocationCreateManyInput[] = [];
     const counts = { added: 0, unchanged: 0, invalid: 0, total: rows.length };
     const previewRows = rows.map((row) => {
+      const savedBarcode = savedBarcodes.get(locationKey(row));
+      if (savedBarcode && savedBarcode !== row.masterBarcode && !row.errors.length) {
+        row.errors.push(`Rack Number ${row.rackNumber} in plant ${row.plantCode} is already assigned to Master Barcode ${savedBarcode}.`);
+      }
       if (row.errors.length) {
         counts.invalid++;
         return { ...row, status: 'INVALID' as const };
       }
-      if (savedLocations.has(locationKey(row))) {
+      if (savedBarcode) {
         counts.unchanged++;
         return { ...row, status: 'UNCHANGED' as const };
       }
