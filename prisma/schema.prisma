@@ -1053,12 +1053,13 @@ model Location {
   rack          LocationRack @relation(fields: [plantCode, masterBarcode], references: [plantCode, masterBarcode], onDelete: Restrict, onUpdate: Restrict)
 
   @@id([plantCode, masterBarcode, rackNumber])
-  // A SQL unique index on (plantCode, lower(rackNumber)) enforces case-insensitive bin uniqueness.
+  // A SQL unique index on (lower(plantCode), lower(rackNumber)) enforces case-insensitive bin uniqueness.
   @@index([plantCode, rackNumber])
 }
 
 model LocationRack {
   id            Int        @id @default(autoincrement())
+  // A SQL unique index on lower(masterBarcode) also enforces case-insensitive global uniqueness.
   masterBarcode String     @unique @db.VarChar(15)
   plantCode     String
   createdAt     DateTime?  @default(now()) @db.Timestamptz(3)

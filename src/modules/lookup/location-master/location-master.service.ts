@@ -6,8 +6,19 @@ import { createLocationWorkbook, LocationUploadRow } from './location-master.exc
 
 const BATCH_SIZE = 500;
 
-function locationKey({ plantCode, rackNumber }: Pick<LocationUploadRow, 'plantCode' | 'rackNumber'>): string {
-  return JSON.stringify([plantCode, rackNumber.toUpperCase()]);
+type LocationMatch = {
+  rowNumber: number;
+  plantKey: string;
+  rackKey: string;
+  savedPlantCode: string | null;
+  savedBarcode: string | null;
+  savedRackNumber: string | null;
+};
+
+type RackAssignment = { masterBarcode: string; plantCode: string; plantKey: string };
+
+function locationKey({ plantKey, rackKey }: LocationMatch): string {
+  return JSON.stringify([plantKey, rackKey]);
 }
 
 function batch<T>(items: T[], start: number): T[] {
@@ -90,20 +101,20 @@ export class LocationMasterService {
   }
 
   async deleteLevel({ plantCode, rackNumber, masterBarcode }: DeleteLocationQueryDto): Promise<void> {
-    if (masterBarcode) {
-      const { count } = await this.prisma.location.deleteMany({ where: { plantCode, masterBarcode, rackNumber } });
-      if (!count) throw new NotFoundException('Rack level was not found.');
-      return;
-    }
-
     await this.prisma.$transaction(async (tx) => {
-      // The legacy two-field request may target only a single mapping.
+      // Keep the lookup and delete atomic, including the legacy two-field request.
       await tx.$executeRaw`LOCK TABLE "Location" IN SHARE ROW EXCLUSIVE MODE`;
-      const matches = await tx.location.findMany({
-        where: { plantCode, rackNumber },
-        select: { masterBarcode: true },
-        take: 2,
-      });
+      const barcodeFilter = masterBarcode
+        ? Prisma.sql`AND lower("masterBarcode" COLLATE "C") = lower(${masterBarcode}::text COLLATE "C")`
+        : Prisma.empty;
+      const matches = await tx.$queryRaw<Pick<LocationUploadRow, 'plantCode' | 'masterBarcode' | 'rackNumber'>[]>`
+        SELECT "plantCode", "masterBarcode", "rackNumber"
+        FROM "Location"
+        WHERE lower("plantCode") = lower(${plantCode})
+          AND lower("rackNumber") = lower(${rackNumber})
+          ${barcodeFilter}
+        LIMIT 2
+      `;
       if (!matches.length) throw new NotFoundException('Rack level was not found.');
       if (matches.length > 1) {
         throw new ConflictException({
@@ -111,9 +122,7 @@ export class LocationMasterService {
           message: 'This rack number has multiple mappings in the plant. Send masterBarcode to select the one to delete.',
         });
       }
-      await tx.location.delete({
-        where: { plantCode_masterBarcode_rackNumber: { plantCode, rackNumber, masterBarcode: matches[0].masterBarcode } },
-      });
+      await tx.location.delete({ where: { plantCode_masterBarcode_rackNumber: matches[0] } });
     });
   }
 
@@ -159,63 +168,84 @@ export class LocationMasterService {
     const validRows = validateRowFormat(rows);
     const byLocation = new Map<string, LocationUploadRow[]>();
     const byBarcode = new Map<string, LocationUploadRow[]>();
+    const matchesByRow = new Map<number, LocationMatch>();
 
+    for (let i = 0; i < validRows.length; i += BATCH_SIZE) {
+      // Use the same case folding as the database indexes for both imported and stored values.
+      const values = batch(validRows, i).map(({ rowNumber, plantCode, rackNumber }) =>
+        Prisma.sql`(${rowNumber}::int, lower(${plantCode}), lower(${rackNumber}))`,
+      );
+      const matches = await tx.$queryRaw<LocationMatch[]>`
+        SELECT input."rowNumber", input."plantKey", input."rackKey",
+          level."plantCode" AS "savedPlantCode", level."masterBarcode" AS "savedBarcode",
+          level."rackNumber" AS "savedRackNumber"
+        FROM (VALUES ${Prisma.join(values)}) AS input("rowNumber", "plantKey", "rackKey")
+        LEFT JOIN "Location" AS level
+          ON lower(level."plantCode") = input."plantKey"
+          AND lower(level."rackNumber") = input."rackKey"
+      `;
+      for (const match of matches) matchesByRow.set(match.rowNumber, match);
+    }
     for (const row of validRows) {
-      addToGroup(byLocation, locationKey(row), row);
-      addToGroup(byBarcode, row.masterBarcode, row);
+      addToGroup(byLocation, locationKey(matchesByRow.get(row.rowNumber)!), row);
+      addToGroup(byBarcode, row.masterBarcode.toLowerCase(), row);
     }
     for (const group of byLocation.values()) {
       if (group.length < 2) continue;
+      // Keep the saved row from a downloaded workbook, even if a duplicate comes before it.
+      const original = group.find((row) => {
+        const match = matchesByRow.get(row.rowNumber)!;
+        return row.plantCode === match.savedPlantCode &&
+          row.masterBarcode === match.savedBarcode &&
+          row.rackNumber === match.savedRackNumber;
+      });
       for (const row of group) {
+        if (row === original) continue;
         row.errors.push(`Rack Number ${row.rackNumber} in plant ${row.plantCode} appears more than once in the workbook.`);
       }
     }
 
     const barcodes = [...byBarcode.keys()];
-    const savedPlants = new Map<string, string>();
+    const savedRacks = new Map<string, RackAssignment>();
     for (let i = 0; i < barcodes.length; i += BATCH_SIZE) {
-      const racks = await tx.locationRack.findMany({
-        where: { masterBarcode: { in: batch(barcodes, i) } },
-        select: { masterBarcode: true, plantCode: true },
-      });
-      for (const rack of racks) savedPlants.set(rack.masterBarcode, rack.plantCode);
+      const racks = await tx.$queryRaw<RackAssignment[]>`
+        SELECT "masterBarcode", "plantCode", lower("plantCode") AS "plantKey"
+        FROM "LocationRack"
+        WHERE lower("masterBarcode" COLLATE "C") IN (${Prisma.join(batch(barcodes, i))})
+      `;
+      for (const rack of racks) savedRacks.set(rack.masterBarcode.toLowerCase(), rack);
     }
 
+    const rackAssignments = new Map<string, Pick<LocationUploadRow, 'plantCode' | 'masterBarcode'>>();
     const newRacks: Prisma.LocationRackCreateManyInput[] = [];
-    for (const [masterBarcode, group] of byBarcode) {
-      const plant = savedPlants.get(masterBarcode);
-      if (plant !== undefined) {
+    for (const [barcodeKey, group] of byBarcode) {
+      const savedRack = savedRacks.get(barcodeKey);
+      if (savedRack) {
+        rackAssignments.set(barcodeKey, {
+          plantCode: savedRack.plantCode,
+          masterBarcode: savedRack.masterBarcode,
+        });
         for (const row of group) {
-          if (row.plantCode !== plant) {
-            row.errors.push(`Master Barcode ${masterBarcode} is already assigned to plant ${plant}.`);
+          if (matchesByRow.get(row.rowNumber)!.plantKey !== savedRack.plantKey) {
+            row.errors.push(`Master Barcode ${savedRack.masterBarcode} is already assigned to plant ${savedRack.plantCode}.`);
           }
         }
-      } else if (new Set(group.map((row) => row.plantCode)).size > 1) {
-        for (const row of group) row.errors.push(`Master Barcode ${masterBarcode} is used in multiple plants in this workbook.`);
+      } else if (new Set(group.map((row) => matchesByRow.get(row.rowNumber)!.plantKey)).size > 1) {
+        for (const row of group) row.errors.push(`Master Barcode ${row.masterBarcode} is used in multiple plants in this workbook.`);
       } else if (group.some((row) => !row.errors.length)) {
-        newRacks.push({ masterBarcode, plantCode: group[0].plantCode });
+        const { plantCode, masterBarcode } = group[0];
+        const rack = { plantCode, masterBarcode };
+        rackAssignments.set(barcodeKey, rack);
+        newRacks.push(rack);
       }
-    }
-
-    const candidates = validRows.filter((row) => !row.errors.length)
-      .map(({ plantCode, rackNumber }) => ({
-        plantCode,
-        rackNumber: { in: [rackNumber], mode: 'insensitive' as const },
-      }));
-    const savedBarcodes = new Map<string, string>();
-    for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
-      const levels = await tx.location.findMany({
-        where: { OR: batch(candidates, i) },
-        select: { plantCode: true, masterBarcode: true, rackNumber: true },
-      });
-      for (const level of levels) savedBarcodes.set(locationKey(level), level.masterBarcode);
     }
 
     const additions: Prisma.LocationCreateManyInput[] = [];
     const counts = { added: 0, unchanged: 0, invalid: 0, total: rows.length };
     const previewRows = rows.map((row) => {
-      const savedBarcode = savedBarcodes.get(locationKey(row));
-      if (savedBarcode && savedBarcode !== row.masterBarcode && !row.errors.length) {
+      const barcodeKey = row.masterBarcode.toLowerCase();
+      const savedBarcode = matchesByRow.get(row.rowNumber)?.savedBarcode;
+      if (savedBarcode && savedBarcode.toLowerCase() !== barcodeKey && !row.errors.length) {
         row.errors.push(`Rack Number ${row.rackNumber} in plant ${row.plantCode} is already assigned to Master Barcode ${savedBarcode}.`);
       }
       if (row.errors.length) {
@@ -227,8 +257,7 @@ export class LocationMasterService {
         return { ...row, status: 'UNCHANGED' as const };
       }
 
-      const { plantCode, masterBarcode, rackNumber } = row;
-      additions.push({ plantCode, masterBarcode, rackNumber });
+      additions.push({ ...rackAssignments.get(barcodeKey)!, rackNumber: row.rackNumber });
       counts.added++;
       return { ...row, status: 'NEW' as const };
     });

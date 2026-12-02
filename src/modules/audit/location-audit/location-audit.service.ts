@@ -139,7 +139,10 @@ export class LocationAuditService {
     const masterByBin = new Map<string, { rackNumber: string; masterBarcode: string }[]>();
     for (let offset = 0; offset < binKeys.length; offset += INSERT_SIZE) {
       const locations = await db.location.findMany({
-        where: { plantCode, rackNumber: { in: binKeys.slice(offset, offset + INSERT_SIZE), mode: 'insensitive' } },
+        where: {
+          plantCode: { in: [plantCode], mode: 'insensitive' },
+          rackNumber: { in: binKeys.slice(offset, offset + INSERT_SIZE), mode: 'insensitive' },
+        },
         select: { rackNumber: true, masterBarcode: true },
       });
       for (const location of locations) {
