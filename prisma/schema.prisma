@@ -777,6 +777,7 @@ model IbdPrintUpload {
   uploadedByName String
   uploadedAt     DateTime      @default(now()) @db.Timestamptz(3)
   rowCount       Int
+  printLogs      Json          @default("[]")
   uploadedBy     User?         @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
   rows           IbdPrintRow[]
 
@@ -800,6 +801,7 @@ model IbdPrintRow {
   caseNumber          String?
   filSoNumber         String?
   weightKg            String?
+  printLogs           Json           @default("[]")
   upload              IbdPrintUpload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
 
   @@unique([uploadId, rowNumber])

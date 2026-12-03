@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { IbdPrintQueryDto } from './ibd-print.dto';
@@ -16,20 +21,100 @@ function searchTerm(search?: string) {
 function pagination(page: number, limit: number, total: number) {
   return { page, limit, total, totalPages: Math.ceil(total / limit) };
 }
+export type IbdPrintLog = {
+  jobId: string;
+  printedById: number;
+  printedBy: string;
+  attemptedAt: string;
+  printedAt: string | null;
+  mode: 'ALL' | 'SELECTED';
+  printerId: number;
+  quantity: number;
+  status: 'PENDING' | 'SENT' | 'FAILED' | 'UNKNOWN';
+};
+
+type FilePrintStatus = 'NOT_PRINTED' | 'PENDING' | 'SENT' | 'UNKNOWN';
+
+function logs(value: Prisma.JsonValue): IbdPrintLog[] {
+  return Array.isArray(value) ? (value as unknown as IbdPrintLog[]) : [];
+}
+
+function latestPrint(value: Prisma.JsonValue) {
+  const sent = logs(value).filter(
+    (entry) => entry.status === 'SENT' && entry.printedAt,
+  );
+
+  const latest = sent.reduce<IbdPrintLog | undefined>(
+    (best, entry) =>
+      !best || entry.printedAt! >= best.printedAt! ? entry : best,
+    undefined,
+  );
+
+  return {
+    printedBy: latest?.printedBy ?? null,
+    printedAt: latest?.printedAt ?? null,
+  };
+}
+
+function filePrintStatus(value: Prisma.JsonValue): FilePrintStatus {
+  const all = logs(value).filter((entry) => entry.mode === 'ALL');
+
+  if (all.some((entry) => entry.status === 'SENT')) return 'SENT';
+
+  if (all.some((entry) => entry.status === 'UNKNOWN')) return 'UNKNOWN';
+
+  if (all.some((entry) => entry.status === 'PENDING')) return 'PENDING';
+
+  return 'NOT_PRINTED';
+}
+
+function uploadSummary<
+  T extends {
+    printLogs: Prisma.JsonValue;
+    rowCount: number;
+  },
+>(upload: T) {
+  const { printLogs, ...metadata } = upload;
+  const printStatus = filePrintStatus(printLogs);
+
+  return {
+    ...metadata,
+    ...latestPrint(printLogs),
+    printStatus,
+    canPrint: metadata.rowCount > 0 && printStatus === 'NOT_PRINTED',
+  };
+}
+
+function rowSummary<T extends { printLogs: Prisma.JsonValue }>(row: T) {
+  const { printLogs, ...data } = row;
+
+  return {
+    ...data,
+    ...latestPrint(printLogs),
+  };
+}
 
 @Injectable()
 export class IbdPrintService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async upload(buffer: Buffer, fileName: string, uploadedById: number, uploadedByName: string) {
+  async upload(
+    buffer: Buffer,
+    fileName: string,
+    uploadedById: number,
+    uploadedByName: string,
+  ) {
     const configured = await this.prisma.systemConfig.findMany({
       where: { key: { in: Object.values(IBD_PRINT_HEADER_KEYS) } },
       select: { key: true, value: true },
     });
-    const valuesByKey = new Map(configured.map(({ key, value }) => [key, value]));
+    const valuesByKey = new Map(
+      configured.map(({ key, value }) => [key, value]),
+    );
     const headers = { ...IBD_PRINT_DEFAULT_HEADERS };
     for (const field of IBD_PRINT_FIELDS) {
-      headers[field] = valuesByKey.get(IBD_PRINT_HEADER_KEYS[field]) ?? headers[field];
+      headers[field] =
+        valuesByKey.get(IBD_PRINT_HEADER_KEYS[field]) ?? headers[field];
     }
     const rows = await readIbdPrintWorkbook(buffer, headers);
 
@@ -70,7 +155,10 @@ export class IbdPrintService {
       ],
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
-    return { data, pagination: pagination(page, limit, total) };
+    return {
+      data: data.map(uploadSummary),
+      pagination: pagination(page, limit, total),
+    };
   }
 
   async detail(uploadId: number, { page, limit, search }: IbdPrintQueryDto) {
@@ -97,7 +185,11 @@ export class IbdPrintService {
     );
     if (!upload) throw new NotFoundException('IBD Print upload was not found.');
 
-    return { upload, data, pagination: pagination(page, limit, total) };
+    return {
+      upload: uploadSummary(upload),
+      data: data.map(rowSummary),
+      pagination: pagination(page, limit, total),
+    };
   }
 
   async printData(uploadId: number, rowIds: number[] = []) {
@@ -113,13 +205,157 @@ export class IbdPrintService {
     });
     if (!upload) throw new NotFoundException('IBD Print upload was not found.');
     if (ids.length && upload.rows.length !== ids.length) {
-      throw new BadRequestException('Every selected row must belong to this IBD Print upload.');
+      throw new BadRequestException(
+        'Every selected row must belong to this IBD Print upload.',
+      );
     }
 
     const { rows, ...metadata } = upload;
     return { upload: metadata, data: rows };
   }
+  async beginPrint(uploadId: number, rowIds: number[], log: IbdPrintLog) {
+    if (!rowIds.length) {
+      throw new BadRequestException('This upload has no rows to print.');
+    }
 
+    await this.prisma.$transaction(
+      async (tx) => {
+        const upload = await this.lockUpload(tx, uploadId);
+
+        if (
+          log.mode === 'ALL' &&
+          filePrintStatus(upload.printLogs) !== 'NOT_PRINTED'
+        ) {
+          throw new ConflictException(
+            'Full-file printing is already submitted or requires verification. Use the detail page to reprint rows.',
+          );
+        }
+
+        const entry = JSON.stringify([log]);
+
+        if (log.mode === 'ALL') {
+          const fileEntry = JSON.stringify([
+            {
+              ...log,
+              rowCount: rowIds.length,
+              totalLabels: rowIds.length * log.quantity,
+            },
+          ]);
+
+          await tx.$executeRaw`
+          UPDATE "IbdPrintUpload"
+          SET "printLogs" = "printLogs" || ${fileEntry}::jsonb
+          WHERE id = ${uploadId}
+        `;
+        }
+
+        for (let offset = 0; offset < rowIds.length; offset += 1000) {
+          const ids = rowIds.slice(offset, offset + 1000);
+
+          const count = await tx.$executeRaw`
+          UPDATE "IbdPrintRow"
+          SET "printLogs" = "printLogs" || ${entry}::jsonb
+          WHERE "uploadId" = ${uploadId}
+          AND id IN (${Prisma.join(ids)})
+        `;
+
+          if (count !== ids.length) {
+            throw new BadRequestException(
+              'Every selected row must belong to this IBD Print upload.',
+            );
+          }
+        }
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        timeout: 30000,
+      },
+    );
+  }
+  async finishPrint(
+    uploadId: number,
+    rowIds: number[],
+    log: IbdPrintLog,
+    status: 'SENT' | 'FAILED' | 'UNKNOWN',
+    error?: string,
+  ) {
+    const completedAt = new Date().toISOString();
+
+    const patch = JSON.stringify({
+      status,
+      completedAt,
+      printedAt: status === 'SENT' ? completedAt : null,
+      ...(error ? { error } : {}),
+    });
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        await this.lockUpload(tx, uploadId);
+
+        const updatedLogs = Prisma.sql`
+        (
+          SELECT COALESCE(
+            jsonb_agg(
+              CASE
+                WHEN item->>'jobId' = ${log.jobId}
+                AND item->>'status' = 'PENDING'
+                THEN item || ${patch}::jsonb
+                ELSE item
+              END
+              ORDER BY ord
+            ),
+            '[]'::jsonb
+          )
+          FROM jsonb_array_elements("printLogs")
+          WITH ORDINALITY AS e(item, ord)
+        )
+      `;
+
+        if (log.mode === 'ALL') {
+          await tx.$executeRaw`
+          UPDATE "IbdPrintUpload"
+          SET "printLogs" = ${updatedLogs}
+          WHERE id = ${uploadId}
+        `;
+        }
+
+        for (let offset = 0; offset < rowIds.length; offset += 1000) {
+          const ids = rowIds.slice(offset, offset + 1000);
+
+          const count = await tx.$executeRaw`
+          UPDATE "IbdPrintRow"
+          SET "printLogs" = ${updatedLogs}
+          WHERE "uploadId" = ${uploadId}
+          AND id IN (${Prisma.join(ids)})
+        `;
+
+          if (count !== ids.length) {
+            throw new NotFoundException('IBD Print rows were not found.');
+          }
+        }
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        timeout: 30000,
+      },
+    );
+  }
+  private async lockUpload(tx: Prisma.TransactionClient, uploadId: number) {
+    const [upload] = await tx.$queryRaw<
+      { id: number; printLogs: Prisma.JsonValue }[]
+    >`
+    SELECT id, "printLogs"
+    FROM "IbdPrintUpload"
+    WHERE id = ${uploadId}
+    FOR UPDATE
+  `;
+
+    if (!upload) {
+      throw new NotFoundException('IBD Print upload was not found.');
+    }
+
+    return upload;
+  }
   async remove(uploadId: number): Promise<void> {
     const { count } = await this.prisma.ibdPrintUpload.deleteMany({
       where: { id: uploadId },

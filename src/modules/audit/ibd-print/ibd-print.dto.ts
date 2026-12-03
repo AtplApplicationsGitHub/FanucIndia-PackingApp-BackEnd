@@ -1,7 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsArray, IsInt, IsOptional, IsString, Max, Min, ValidateIf } from 'class-validator';
-
+import {
+  IsArray,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 const MAX_POSTGRES_INT = 2147483647;
 const MAX_ZPL_QUANTITY = 99999999;
 
@@ -38,7 +46,8 @@ export class IbdPrintQueryDto {
 export class IbdPrintSelectionDto {
   @ApiPropertyOptional({
     type: [Number],
-    description: 'Row IDs from this upload. Omit or send an empty array to include every row.',
+    description:
+      'Row IDs from this upload. Omit or send an empty array to include every row.',
   })
   @ValidateIf((_object, value) => value !== undefined)
   @IsArray()
@@ -64,7 +73,19 @@ export class IbdPrnPreviewDto extends IbdPrintSelectionDto {
 }
 
 export class IbdLanPrintDto extends IbdPrnPreviewDto {
-  @ApiProperty({ minimum: 1, maximum: MAX_POSTGRES_INT, description: 'Printer ID from GET /lookup/printers.' })
+  @ApiProperty({
+    enum: ['ALL', 'SELECTED'],
+    description:
+      'ALL = one-time full-file print; SELECTED = selected rows print.',
+  })
+  @IsIn(['ALL', 'SELECTED'])
+  mode!: 'ALL' | 'SELECTED';
+
+  @ApiProperty({
+    minimum: 1,
+    maximum: MAX_POSTGRES_INT,
+    description: 'Printer ID from GET /lookup/printers.',
+  })
   @IsInt()
   @Min(1)
   @Max(MAX_POSTGRES_INT)

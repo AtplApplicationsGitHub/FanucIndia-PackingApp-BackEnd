@@ -14,7 +14,13 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { basename, extname } from 'node:path';
 import { Roles } from '../../auth/roles.decorator';
 import { AuthRequest } from '../../auth/types/auth-request.type';
@@ -34,7 +40,10 @@ const IbdPrintUpload = FileInterceptor('file', {
   limits: { files: 1 },
   fileFilter: (_request, file, callback) => {
     if (extname(file.originalname).toLowerCase() !== '.xlsx') {
-      return callback(new BadRequestException('Only .xlsx files are supported.'), false);
+      return callback(
+        new BadRequestException('Only .xlsx files are supported.'),
+        false,
+      );
     }
     callback(null, true);
   },
@@ -53,7 +62,8 @@ export class IbdPrintController {
   @Get()
   @ApiOperation({
     summary: 'List IBD Print uploads',
-    description: 'Search by upload ID, filename, or uploader. Returns data and pagination.',
+    description:
+      'Search by upload ID, filename, or uploader. Returns data and pagination.',
   })
   list(@Query() query: IbdPrintQueryDto) {
     return this.service.list(query);
@@ -76,9 +86,14 @@ export class IbdPrintController {
       'Capitalization, spacing, and punctuation must match. Blank data cells are accepted. ' +
       'Invalid headers return 400 with missing, unexpected, and duplicate header details.',
   })
-  upload(@UploadedFile() file: Express.Multer.File | undefined, @Req() req: AuthRequest) {
+  upload(
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Req() req: AuthRequest,
+  ) {
     if (!file?.buffer?.length) {
-      throw new BadRequestException('Upload an .xlsx workbook in the file field.');
+      throw new BadRequestException(
+        'Upload an .xlsx workbook in the file field.',
+      );
     }
     return this.service.upload(
       file.buffer,
@@ -93,9 +108,14 @@ export class IbdPrintController {
     summary: 'View and search rows from one upload',
     description:
       'Returns upload, data, and pagination. Each row has id, uploadId, rowNumber, ' +
-      'and the following nullable text fields: ' + IBD_PRINT_FIELDS.join(', ') + '.',
+      'and the following nullable text fields: ' +
+      IBD_PRINT_FIELDS.join(', ') +
+      '.',
   })
-  detail(@Param() { id }: IbdPrintUploadIdDto, @Query() query: IbdPrintQueryDto) {
+  detail(
+    @Param() { id }: IbdPrintUploadIdDto,
+    @Query() query: IbdPrintQueryDto,
+  ) {
     return this.service.detail(id, query);
   }
 
@@ -107,8 +127,21 @@ export class IbdPrintController {
       'Send one or more row IDs in rowIds. An empty selection returns all rows in Excel order. ' +
       'This endpoint returns data only.',
   })
-  printData(@Param() { id }: IbdPrintUploadIdDto, @Body() selection: IbdPrintSelectionDto) {
-    return this.service.printData(id, selection?.rowIds);
+  async printData(
+    @Param() { id }: IbdPrintUploadIdDto,
+    @Body() selection: IbdPrintSelectionDto,
+  ) {
+    const { upload, data } = await this.service.printData(
+      id,
+      selection?.rowIds,
+    );
+
+    const { printLogs: _uploadLogs, ...metadata } = upload;
+
+    return {
+      upload: metadata,
+      data: data.map(({ printLogs: _rowLogs, ...row }) => row),
+    };
   }
 
   @Post(':id/prn-preview')
@@ -119,7 +152,10 @@ export class IbdPrintController {
       'Returns the rendered ZPL in prn. No printer connection is made. ' +
       'Omit rowIds or send [] for all rows. Quantity defaults to one copy per row.',
   })
-  prnPreview(@Param() { id }: IbdPrintUploadIdDto, @Body() dto: IbdPrnPreviewDto) {
+  prnPreview(
+    @Param() { id }: IbdPrintUploadIdDto,
+    @Body() dto: IbdPrnPreviewDto,
+  ) {
     return this.labels.preview(id, dto);
   }
 
@@ -128,11 +164,18 @@ export class IbdPrintController {
   @ApiOperation({
     summary: 'Send IBD labels to a LAN printer',
     description:
-      'Send a printerId from GET /lookup/printers. The backend sends ZPL to that printer on TCP port 9100. ' +
-      'Omit rowIds or send [] for all rows. Quantity defaults to one copy per row.',
+      'Send a printerId from GET /lookup/printers. ' +
+      'The backend sends ZPL to that printer on TCP port 9100. ' +
+      'ALL is allowed once and requires no rowIds. ' +
+      'SELECTED requires non-empty rowIds. ' +
+      'Quantity defaults to one copy per row.',
   })
-  print(@Param() { id }: IbdPrintUploadIdDto, @Body() dto: IbdLanPrintDto) {
-    return this.labels.print(id, dto);
+  print(
+    @Param() { id }: IbdPrintUploadIdDto,
+    @Body() dto: IbdLanPrintDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.labels.print(id, dto, Number(req.user.userId), req.user.name);
   }
 
   @Delete(':id')
