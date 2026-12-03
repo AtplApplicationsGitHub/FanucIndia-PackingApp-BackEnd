@@ -59,7 +59,10 @@ export class FreeStockController {
 
   @Get('reservation-preview-activity')
   @Roles('SALES')
-  @ApiOperation({ summary: 'Check preview activity and availability for visible open stock rows' })
+  @ApiOperation({
+    summary:
+      'Check preview activity and availability for visible open stock rows',
+  })
   listPreviewActivity(
     @Query() query: FreeStockPreviewActivityQueryDto,
     @Req() req: AuthRequest,
@@ -147,9 +150,9 @@ export class FreeStockController {
   }
 
   @Get('stocks/:id/history')
+  @Roles('ADMIN')
   @ApiOperation({
-    summary:
-      'Reservation history: ADMIN sees all, SALES sees their own history',
+    summary: 'Reservation history — ADMIN only',
   })
   history(
     @Param('id', ParseIntPipe) id: number,

@@ -9,6 +9,8 @@ import {
   Max,
   Min,
   ValidateIf,
+  IsDateString,
+  Matches,
 } from 'class-validator';
 const MAX_POSTGRES_INT = 2147483647;
 const MAX_ZPL_QUANTITY = 99999999;
@@ -41,6 +43,18 @@ export class IbdPrintQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+}
+export class IbdPrintUploadQueryDto extends IbdPrintQueryDto {
+  @ApiPropertyOptional({
+    example: '2026-12-03',
+    description: 'Uploaded date in IST (YYYY-MM-DD).',
+  })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'uploadedDate must be in YYYY-MM-DD format.',
+  })
+  @IsDateString({ strict: true })
+  uploadedDate?: string;
 }
 
 export class IbdPrintSelectionDto {

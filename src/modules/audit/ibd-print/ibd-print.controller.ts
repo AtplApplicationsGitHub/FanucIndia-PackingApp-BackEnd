@@ -31,6 +31,7 @@ import {
   IbdPrintSelectionDto,
   IbdPrintUploadIdDto,
   IbdPrnPreviewDto,
+  IbdPrintUploadQueryDto,
 } from './ibd-print.dto';
 import { IBD_PRINT_FIELDS } from './ibd-print.excel';
 import { IbdPrintLabelService } from './ibd-print-label.service';
@@ -63,9 +64,11 @@ export class IbdPrintController {
   @ApiOperation({
     summary: 'List IBD Print uploads',
     description:
-      'Search by upload ID, filename, or uploader. Returns data and pagination.',
+      'Search by upload ID, filename, or uploader. ' +
+      'Optionally filter by uploaded date in IST (YYYY-MM-DD). ' +
+      'Returns data and pagination.',
   })
-  list(@Query() query: IbdPrintQueryDto) {
+  list(@Query() query: IbdPrintUploadQueryDto) {
     return this.service.list(query);
   }
 

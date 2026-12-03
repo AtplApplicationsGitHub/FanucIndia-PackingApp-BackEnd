@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
-import { IbdPrintQueryDto } from './ibd-print.dto';
+import { IbdPrintQueryDto, IbdPrintUploadQueryDto } from './ibd-print.dto';
 import {
   IBD_PRINT_DEFAULT_HEADERS,
   IBD_PRINT_FIELDS,
@@ -85,12 +85,33 @@ function uploadSummary<
   };
 }
 
-function rowSummary<T extends { printLogs: Prisma.JsonValue }>(row: T) {
+function rowSummary<T extends { printLogs: Prisma.JsonValue }>(
+  row: T,
+  filePrintLogs: Prisma.JsonValue,
+) {
   const { printLogs, ...data } = row;
+
+  const combinedLogs = [
+    ...logs(filePrintLogs).filter((entry) => entry.mode === 'ALL'),
+    ...logs(printLogs),
+  ];
+
+  const uniqueLogs = [
+    ...new Map(combinedLogs.map((entry) => [entry.jobId, entry])).values(),
+  ];
+
+  const printHistory = uniqueLogs
+    .filter((entry) => entry.status === 'SENT' && entry.printedAt)
+    .sort((a, b) => b.printedAt!.localeCompare(a.printedAt!))
+    .map((entry) => ({
+      printedBy: entry.printedBy,
+      printedAt: entry.printedAt,
+    }));
 
   return {
     ...data,
-    ...latestPrint(printLogs),
+    ...latestPrint(uniqueLogs as unknown as Prisma.JsonValue),
+    printHistory,
   };
 }
 
@@ -129,9 +150,19 @@ export class IbdPrintService {
     });
   }
 
-  async list({ page, limit, search }: IbdPrintQueryDto) {
+  async list({ page, limit, search, uploadedDate }: IbdPrintUploadQueryDto) {
     const term = searchTerm(search);
     const where: Prisma.IbdPrintUploadWhereInput = {};
+    if (uploadedDate) {
+      const start = new Date(`${uploadedDate}T00:00:00+05:30`);
+
+      const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+
+      where.uploadedAt = {
+        gte: start,
+        lt: end,
+      };
+    }
     if (term) {
       where.OR = [
         { fileName: { contains: term, mode: 'insensitive' } },
@@ -187,7 +218,7 @@ export class IbdPrintService {
 
     return {
       upload: uploadSummary(upload),
-      data: data.map(rowSummary),
+      data: data.map((row) => rowSummary(row, upload.printLogs)),
       pagination: pagination(page, limit, total),
     };
   }
@@ -243,10 +274,12 @@ export class IbdPrintService {
           ]);
 
           await tx.$executeRaw`
-          UPDATE "IbdPrintUpload"
-          SET "printLogs" = "printLogs" || ${fileEntry}::jsonb
-          WHERE id = ${uploadId}
-        `;
+  UPDATE "IbdPrintUpload"
+  SET "printLogs" = "printLogs" || ${fileEntry}::jsonb
+  WHERE id = ${uploadId}
+`;
+
+          return;
         }
 
         for (let offset = 0; offset < rowIds.length; offset += 1000) {
@@ -313,10 +346,12 @@ export class IbdPrintService {
 
         if (log.mode === 'ALL') {
           await tx.$executeRaw`
-          UPDATE "IbdPrintUpload"
-          SET "printLogs" = ${updatedLogs}
-          WHERE id = ${uploadId}
-        `;
+    UPDATE "IbdPrintUpload"
+    SET "printLogs" = ${updatedLogs}
+    WHERE id = ${uploadId}
+  `;
+
+          return;
         }
 
         for (let offset = 0; offset < rowIds.length; offset += 1000) {
