@@ -18,15 +18,20 @@ export class LocationAuditMobileService {
       },
       select: {
         ...auditFields,
-        bins: { where: { operatorId, uploadedAt: null }, select: { downloadedAt: true } },
+        bins: { where: { operatorId }, select: { downloadedAt: true, uploadedAt: true, masterBarcode: true } },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
-    const data = tasks.map(({ bins, ...audit }) => ({
-      ...audit,
-      pendingBins: bins.length,
-      downloaded: bins.some((bin) => bin.downloadedAt !== null),
-    }));
+    const data = tasks.map(({ bins, ...audit }) => {
+      const pending = bins.filter((bin) => !bin.uploadedAt);
+      return {
+        ...audit,
+        pendingBins: pending.length,
+        pendingRacks: new Set(pending.map((bin) => bin.masterBarcode)).size,
+        rackCount: new Set(bins.map((bin) => bin.masterBarcode)).size,
+        downloaded: pending.some((bin) => bin.downloadedAt !== null),
+      };
+    });
     return { message: 'Location Audit tasks fetched successfully.', data };
   }
 
@@ -41,7 +46,7 @@ export class LocationAuditMobileService {
             where: { operatorId },
             orderBy: { storageBin: 'asc' },
             select: {
-              id: true, storageBin: true, masterBarcode: true, uploadedAt: true,
+              id: true, storageBin: true, masterBarcode: true, uploadedAt: true, scanResult: true,
               expectedOrders: {
                 orderBy: { rowNumber: 'asc' },
                 select: { id: true, soNo: true, ydNumber: true },
@@ -62,9 +67,121 @@ export class LocationAuditMobileService {
         where: { auditId: id, operatorId, downloadedAt: null },
         data: { downloadedAt: new Date() },
       });
-      return { ...audit, status: AUDIT_STATUS.IN_PROGRESS };
+      const groups = new Map<string, typeof audit.bins>();
+      for (const bin of audit.bins) {
+        const group = groups.get(bin.masterBarcode) ?? [];
+        group.push(bin);
+        groups.set(bin.masterBarcode, group);
+      }
+      const barcodes = [...groups.keys()];
+      const [masterLevels, auditLevels] = await Promise.all([
+        tx.location.findMany({
+          where: { plantCode: { equals: audit.plantCode, mode: 'insensitive' }, masterBarcode: { in: barcodes } },
+          select: { masterBarcode: true, rackNumber: true },
+        }),
+        tx.locationAuditBin.findMany({
+          where: { auditId: id, masterBarcode: { in: barcodes } },
+          select: { masterBarcode: true, storageBin: true },
+        }),
+      ]);
+      const occupied = new Set(auditLevels.map((bin) => `${bin.masterBarcode}:${bin.storageBin.toUpperCase()}`));
+      const emptyLevels = new Map<string, string[]>();
+      for (const level of masterLevels) {
+        if (occupied.has(`${level.masterBarcode}:${level.rackNumber.toUpperCase()}`)) continue;
+        const group = emptyLevels.get(level.masterBarcode) ?? [];
+        group.push(level.rackNumber);
+        emptyLevels.set(level.masterBarcode, group);
+      }
+      const racks = barcodes.sort().map((masterBarcode) => {
+        const assigned = groups.get(masterBarcode)!;
+        const levels = [
+          ...assigned.map((bin) => ({ storageBin: bin.storageBin, binId: bin.id })),
+          ...(emptyLevels.get(masterBarcode) ?? []).map((storageBin) => ({ storageBin, binId: null })),
+        ];
+        levels.sort((a, b) => a.storageBin.localeCompare(b.storageBin, 'en', { numeric: true }));
+        return { masterBarcode, levels };
+      });
+      return { ...audit, racks, status: AUDIT_STATUS.IN_PROGRESS };
     });
     return { message: 'Location Audit downloaded.', data };
+  }
+
+  async submitRack(
+    id: number,
+    operatorId: number,
+    input: { masterBarcode: string; submissionId: string; codes: string[] },
+  ) {
+    const codes = [...new Set(input.codes.map((code) => code.trim().toUpperCase()))].sort();
+    const data = await this.prisma.$transaction(async (tx) => {
+      const audit = await this.lockAudit(tx, id);
+      const bins = await tx.locationAuditBin.findMany({
+        where: { auditId: id, operatorId, masterBarcode: { equals: input.masterBarcode, mode: 'insensitive' } },
+        orderBy: { id: 'asc' },
+        include: { expectedOrders: { orderBy: { rowNumber: 'asc' } } },
+      });
+      if (!bins.length) throw new ForbiddenException('This rack is not assigned to you in this audit.');
+
+      const submitted = bins.filter((bin) => bin.uploadedAt && bin.submissionId === input.submissionId);
+      if (submitted.length) {
+        const saved = submitted[0].scanResult as { rackSubmissionCodes?: string[] } | null;
+        if (JSON.stringify(saved?.rackSubmissionCodes) !== JSON.stringify(codes)) {
+          throw new ConflictException('This submission ID has already been used.');
+        }
+        return {
+          binResults: submitted.map((bin) => ({ binId: bin.id, scanResult: bin.scanResult })),
+          uploadedAt: submitted[0].uploadedAt!,
+          auditStatus: audit.status,
+        };
+      }
+
+      const pending = bins.filter((bin) => !bin.uploadedAt);
+      if (!pending.length) throw new ConflictException('This rack has already been submitted.');
+      if (audit.status !== AUDIT_STATUS.IN_PROGRESS || pending.some((bin) => !bin.downloadedAt)) {
+        throw new ConflictException('Download the assigned rack before submitting.');
+      }
+
+      const result = classifyLocationReads(bins.flatMap((bin) => bin.expectedOrders), codes);
+      const missing = new Set(result.missingOrderIds);
+      const readsByOrder = new Map<number, typeof result.reads>();
+      const unknown: typeof result.reads = [];
+      for (const read of result.reads) {
+        if (read.expectedOrderId === null) {
+          unknown.push(read);
+        } else {
+          const reads = readsByOrder.get(read.expectedOrderId) ?? [];
+          reads.push(read);
+          readsByOrder.set(read.expectedOrderId, reads);
+        }
+      }
+      const uploadedAt = new Date();
+      const binResults = [];
+      for (const bin of pending) {
+        const reads = bin.expectedOrders.flatMap((order) => readsByOrder.get(order.id) ?? []);
+        // Keep unknowns once under the first submitted bin and retain the input there for retry validation.
+        const first = bin.id === pending[0].id;
+        const scanResult = {
+          reads: first ? [...reads, ...unknown] : reads,
+          missingOrderIds: bin.expectedOrders.filter((order) => missing.has(order.id)).map((order) => order.id),
+        };
+        await tx.locationAuditBin.update({
+          where: { id: bin.id },
+          data: {
+            uploadedAt,
+            submissionId: input.submissionId,
+            scanResult: {
+              ...scanResult,
+              ...(first ? { rackSubmissionCodes: codes } : {}),
+            },
+          },
+        });
+        binResults.push({ binId: bin.id, scanResult });
+      }
+      const remaining = await tx.locationAuditBin.count({ where: { auditId: id, uploadedAt: null } });
+      const auditStatus = remaining ? AUDIT_STATUS.IN_PROGRESS : AUDIT_STATUS.RECONCILIATION_PENDING;
+      if (!remaining) await tx.locationAudit.update({ where: { id }, data: { status: auditStatus } });
+      return { binResults, uploadedAt, auditStatus };
+    });
+    return { message: 'Location Audit rack submitted.', data };
   }
 
   async submit(

@@ -42,6 +42,17 @@ export class LocationAuditMobileController {
     return this.mobile.download(id, Number(req.user.userId));
   }
 
+  @Post(':id/racks/submit')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Submit all pending assigned levels of a rack in one transaction.' })
+  submitRack(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SubmitLocationBinDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.mobile.submitRack(id, Number(req.user.userId), dto);
+  }
+
   @Post(':id/bins/:binId/submit')
   @HttpCode(200)
   @ApiOperation({ summary: 'Submit a completed bin. Retry with the same submission ID and scan codes.' })
