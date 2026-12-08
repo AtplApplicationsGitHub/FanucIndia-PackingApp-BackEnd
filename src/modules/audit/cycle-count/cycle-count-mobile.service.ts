@@ -18,6 +18,7 @@ import {
   CYCLE_COUNT_AUDIT_UPDATE_CHUNK_SIZE,
 } from './cycle-count-mobile.constants';
 import { cleanText } from '../shared/audit-excel.util';
+import { assertAuditDownloadOwner, auditDownloadedElsewhere } from '../shared/audit-download-owner';
 import { CycleCountAuditReportService } from './cycle-count-report.service';
 import {
   StartCycleCountAuditDto,
@@ -27,6 +28,7 @@ import {
 export interface CycleCountAuditOperator {
   userId: number;
   name: string;
+  downloadOwnerId: string | null;
 }
 
 const MOBILE_TASK_SELECT = {
@@ -69,15 +71,24 @@ export class CycleCountAuditMobileService {
       where: {
         operatorId: operator.userId,
         status: { in: CYCLE_COUNT_AUDIT_OPERATOR_OPEN_STATUSES },
+        OR: [
+          { downloadOwnerId: null },
+          ...(operator.downloadOwnerId ? [{ downloadOwnerId: operator.downloadOwnerId }] : []),
+        ],
       },
-      select: MOBILE_TASK_SELECT,
+      select: { ...MOBILE_TASK_SELECT, downloadOwnerId: true },
       orderBy: { createdAt: 'desc' },
     });
 
     return {
       message: 'Cycle Count audit tasks fetched successfully.',
       count: tasks.length,
-      data: tasks,
+      // Unclaimed, in-progress audits predate device ownership. Keep them in the response
+      // so phones with an existing local copy can continue, while new downloads stay blocked.
+      data: tasks.map(({ downloadOwnerId, ...task }) => ({
+        ...task,
+        canDownload: downloadOwnerId !== null || task.status === CYCLE_COUNT_AUDIT_STATUS.ASSIGNED,
+      })),
     };
   }
 
@@ -88,17 +99,29 @@ export class CycleCountAuditMobileService {
       throw this.alreadySubmitted(audit.status);
     }
 
+    const owner = operator.downloadOwnerId;
+    if (!owner) throw new BadRequestException('Update the handheld app before downloading audits.');
+
     if (audit.status === CYCLE_COUNT_AUDIT_STATUS.ASSIGNED) {
-      const result = await this.prisma.cycleCountAudit.updateMany({
-        where: { id, operatorId: operator.userId, status: CYCLE_COUNT_AUDIT_STATUS.ASSIGNED },
-        data: { status: CYCLE_COUNT_AUDIT_STATUS.IN_PROGRESS, downloadedAt: new Date() },
+      // Both API servers use a conditional write on the same row. Only one owner can win.
+      const claimed = await this.prisma.cycleCountAudit.updateMany({
+        where: {
+          id,
+          operatorId: operator.userId,
+          status: CYCLE_COUNT_AUDIT_STATUS.ASSIGNED,
+          downloadOwnerId: null,
+        },
+        data: { status: CYCLE_COUNT_AUDIT_STATUS.IN_PROGRESS, downloadedAt: new Date(), downloadOwnerId: owner },
       });
-      if (result.count === 0) {
+      if (claimed.count === 0) {
         const latest = await this.getOwnAudit(id, operator);
         if (!CYCLE_COUNT_AUDIT_OPERATOR_OPEN_STATUSES.includes(latest.status)) {
           throw this.alreadySubmitted(latest.status);
         }
+        if (latest.downloadOwnerId !== owner) throw auditDownloadedElsewhere();
       }
+    } else if (audit.downloadOwnerId !== owner) {
+      throw auditDownloadedElsewhere();
     }
 
     const detail = await this.prisma.cycleCountAudit.findUniqueOrThrow({
@@ -190,6 +213,10 @@ export class CycleCountAuditMobileService {
   async start(id: number, dto: StartCycleCountAuditDto, operator: CycleCountAuditOperator) {
     const audit = await this.getOwnAudit(id, operator);
 
+    assertAuditDownloadOwner(audit.downloadOwnerId, operator.downloadOwnerId);
+    if (audit.status === CYCLE_COUNT_AUDIT_STATUS.ASSIGNED) {
+      throw new ConflictException('Download the audit before starting.');
+    }
     if (!CYCLE_COUNT_AUDIT_OPERATOR_OPEN_STATUSES.includes(audit.status)) {
       throw this.alreadySubmitted(audit.status);
     }
@@ -206,7 +233,8 @@ export class CycleCountAuditMobileService {
       where: {
         id,
         operatorId: operator.userId,
-        status: { in: [CYCLE_COUNT_AUDIT_STATUS.ASSIGNED, CYCLE_COUNT_AUDIT_STATUS.IN_PROGRESS] },
+        status: CYCLE_COUNT_AUDIT_STATUS.IN_PROGRESS,
+        downloadOwnerId: audit.downloadOwnerId,
         startedAt: null,
       },
       data: {
@@ -218,6 +246,7 @@ export class CycleCountAuditMobileService {
 
     if (result.count === 0) {
       const latest = await this.getOwnAudit(id, operator);
+      assertAuditDownloadOwner(latest.downloadOwnerId, operator.downloadOwnerId);
       if (latest.status !== CYCLE_COUNT_AUDIT_STATUS.IN_PROGRESS) {
         throw this.alreadySubmitted(latest.status);
       }
@@ -255,11 +284,13 @@ export class CycleCountAuditMobileService {
             status: true,
             operatorId: true,
             startedAt: true,
+            downloadOwnerId: true,
             clientSubmissionId: true,
             totalLocations: true,
           },
         });
         this.assertOwnAudit(id, audit, operator);
+        assertAuditDownloadOwner(audit.downloadOwnerId, operator.downloadOwnerId);
 
         const repeated = await tx.cycleCountAuditLocation.count({
           where: { auditId: id, uploadSubmissionId: dto.clientSubmissionId },
@@ -579,7 +610,7 @@ export class CycleCountAuditMobileService {
   private async getOwnAudit(id: number, operator: CycleCountAuditOperator) {
     const audit = await this.prisma.cycleCountAudit.findUnique({
       where: { id },
-      select: { id: true, auditNo: true, status: true, operatorId: true, downloadedAt: true, startedAt: true },
+      select: { id: true, auditNo: true, status: true, operatorId: true, downloadedAt: true, startedAt: true, downloadOwnerId: true },
     });
     this.assertOwnAudit(id, audit, operator);
     return audit;

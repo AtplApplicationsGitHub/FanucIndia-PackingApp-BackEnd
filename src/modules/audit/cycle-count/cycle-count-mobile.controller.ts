@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiHeader,
   ApiOperation,
   ApiParam,
   ApiResponse,
@@ -18,6 +19,7 @@ import {
 } from '@nestjs/swagger';
 import { Roles } from '../../auth/roles.decorator';
 import { AuthRequest } from '../../auth/types/auth-request.type';
+import { readAuditDownloadOwner } from '../shared/audit-download-owner';
 import {
   CycleCountAuditMobileService,
   CycleCountAuditOperator,
@@ -29,6 +31,10 @@ import {
 
 @ApiTags('Cycle Count Audit - Handheld')
 @ApiBearerAuth()
+@ApiHeader({
+  name: 'X-Audit-Device-Id',
+  description: 'Device and server identifier. Required to download an audit and work on a claimed audit.',
+})
 @Roles('USER')
 @Controller('cycle-count-audit/mobile')
 export class CycleCountAuditMobileController {
@@ -52,7 +58,7 @@ export class CycleCountAuditMobileController {
   @ApiResponse({ status: 200, description: 'Audit with locations and materials' })
   @ApiResponse({ status: 403, description: 'Audit is not assigned to me' })
   @ApiResponse({ status: 404, description: 'Audit not found (deleted)' })
-  @ApiResponse({ status: 409, description: 'Audit already submitted' })
+  @ApiResponse({ status: 409, description: 'Audit already downloaded elsewhere or submitted' })
   download(@Param('id', ParseIntPipe) id: number, @Req() req: AuthRequest) {
     return this.mobileService.download(id, this.operator(req));
   }
@@ -94,6 +100,10 @@ export class CycleCountAuditMobileController {
   }
 
   private operator(req: AuthRequest): CycleCountAuditOperator {
-    return { userId: Number(req.user.userId), name: req.user.name };
+    return {
+      userId: Number(req.user.userId),
+      name: req.user.name,
+      downloadOwnerId: readAuditDownloadOwner(req.headers['x-audit-device-id']),
+    };
   }
 }

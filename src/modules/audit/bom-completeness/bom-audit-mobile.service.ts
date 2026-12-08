@@ -18,6 +18,7 @@ import {
   BOM_AUDIT_UPDATE_CHUNK_SIZE,
 } from './bom-audit.constants';
 import { cleanText } from '../shared/audit-excel.util';
+import { assertAuditDownloadOwner, auditDownloadedElsewhere } from '../shared/audit-download-owner';
 import { BomAuditReportService } from './bom-audit-report.service';
 import {
   StartBomAuditDto,
@@ -27,6 +28,7 @@ import {
 export interface BomAuditOperator {
   userId: number;
   name: string;
+  downloadOwnerId: string | null;
 }
 
 const MOBILE_TASK_SELECT = {
@@ -69,15 +71,24 @@ export class BomAuditMobileService {
       where: {
         operatorId: operator.userId,
         status: { in: BOM_AUDIT_OPERATOR_OPEN_STATUSES },
+        OR: [
+          { downloadOwnerId: null },
+          ...(operator.downloadOwnerId ? [{ downloadOwnerId: operator.downloadOwnerId }] : []),
+        ],
       },
-      select: MOBILE_TASK_SELECT,
+      select: { ...MOBILE_TASK_SELECT, downloadOwnerId: true },
       orderBy: { createdAt: 'desc' },
     });
 
     return {
       message: 'BOM audit tasks fetched successfully.',
       count: tasks.length,
-      data: tasks,
+      // Unclaimed, in-progress audits predate device ownership. Keep them in the response
+      // so phones with an existing local copy can continue, while new downloads stay blocked.
+      data: tasks.map(({ downloadOwnerId, ...task }) => ({
+        ...task,
+        canDownload: downloadOwnerId !== null || task.status === BOM_AUDIT_STATUS.ASSIGNED,
+      })),
     };
   }
 
@@ -88,17 +99,29 @@ export class BomAuditMobileService {
       throw this.alreadySubmitted(audit.status);
     }
 
+    const owner = operator.downloadOwnerId;
+    if (!owner) throw new BadRequestException('Update the handheld app before downloading audits.');
+
     if (audit.status === BOM_AUDIT_STATUS.ASSIGNED) {
-      const result = await this.prisma.bomAudit.updateMany({
-        where: { id, status: BOM_AUDIT_STATUS.ASSIGNED },
-        data: { status: BOM_AUDIT_STATUS.IN_PROGRESS, downloadedAt: new Date() },
+      // Both API servers use a conditional write on the same row. Only one owner can win.
+      const claimed = await this.prisma.bomAudit.updateMany({
+        where: {
+          id,
+          operatorId: operator.userId,
+          status: BOM_AUDIT_STATUS.ASSIGNED,
+          downloadOwnerId: null,
+        },
+        data: { status: BOM_AUDIT_STATUS.IN_PROGRESS, downloadedAt: new Date(), downloadOwnerId: owner },
       });
-      if (result.count === 0) {
+      if (claimed.count === 0) {
         const latest = await this.getOwnAudit(id, operator);
         if (!BOM_AUDIT_OPERATOR_OPEN_STATUSES.includes(latest.status)) {
           throw this.alreadySubmitted(latest.status);
         }
+        if (latest.downloadOwnerId !== owner) throw auditDownloadedElsewhere();
       }
+    } else if (audit.downloadOwnerId !== owner) {
+      throw auditDownloadedElsewhere();
     }
 
     const detail = await this.prisma.bomAudit.findUniqueOrThrow({
@@ -184,6 +207,10 @@ export class BomAuditMobileService {
   async start(id: number, dto: StartBomAuditDto, operator: BomAuditOperator) {
     const audit = await this.getOwnAudit(id, operator);
 
+    assertAuditDownloadOwner(audit.downloadOwnerId, operator.downloadOwnerId);
+    if (audit.status === BOM_AUDIT_STATUS.ASSIGNED) {
+      throw new ConflictException('Download the audit before starting.');
+    }
     if (!BOM_AUDIT_OPERATOR_OPEN_STATUSES.includes(audit.status)) {
       throw this.alreadySubmitted(audit.status);
     }
@@ -200,7 +227,8 @@ export class BomAuditMobileService {
       where: {
         id,
         operatorId: operator.userId,
-        status: { in: [BOM_AUDIT_STATUS.ASSIGNED, BOM_AUDIT_STATUS.IN_PROGRESS] },
+        status: BOM_AUDIT_STATUS.IN_PROGRESS,
+        downloadOwnerId: audit.downloadOwnerId,
         startedAt: null,
       },
       data: {
@@ -212,6 +240,7 @@ export class BomAuditMobileService {
 
     if (result.count === 0) {
       const latest = await this.getOwnAudit(id, operator);
+      assertAuditDownloadOwner(latest.downloadOwnerId, operator.downloadOwnerId);
       if (latest.status !== BOM_AUDIT_STATUS.IN_PROGRESS) {
         throw this.alreadySubmitted(latest.status);
       }
@@ -249,11 +278,13 @@ export class BomAuditMobileService {
             status: true,
             operatorId: true,
             startedAt: true,
+            downloadOwnerId: true,
             clientSubmissionId: true,
             totalLocations: true,
           },
         });
         this.assertOwnAudit(id, audit, operator);
+        assertAuditDownloadOwner(audit.downloadOwnerId, operator.downloadOwnerId);
 
         const repeated = await tx.bomAuditLocation.count({
           where: { auditId: id, uploadSubmissionId: dto.clientSubmissionId },
@@ -572,7 +603,7 @@ export class BomAuditMobileService {
   private async getOwnAudit(id: number, operator: BomAuditOperator) {
     const audit = await this.prisma.bomAudit.findUnique({
       where: { id },
-      select: { id: true, auditNo: true, status: true, operatorId: true, downloadedAt: true, startedAt: true },
+      select: { id: true, auditNo: true, status: true, operatorId: true, downloadedAt: true, startedAt: true, downloadOwnerId: true },
     });
     this.assertOwnAudit(id, audit, operator);
     return audit;

@@ -654,6 +654,7 @@ model BomAudit {
   updatedAt       DateTime  @updatedAt @db.Timestamptz(3)
 
   downloadedAt       DateTime? @db.Timestamptz(3)
+  downloadOwnerId    String?   @db.Uuid
   startedAt          DateTime? @db.Timestamptz(3)
   completedAt        DateTime? @db.Timestamptz(3)
   submittedAt        DateTime? @db.Timestamptz(3)
@@ -906,6 +907,7 @@ model CycleCountAudit {
   createdByName      String   @db.VarChar(255)
   uploadBatchId      String   @db.VarChar(36)
   downloadedAt       DateTime? @db.Timestamptz(3)
+  downloadOwnerId    String?   @db.Uuid
   startedAt          DateTime? @db.Timestamptz(3)
   completedAt        DateTime? @db.Timestamptz(3)
   submittedAt        DateTime? @db.Timestamptz(3)
