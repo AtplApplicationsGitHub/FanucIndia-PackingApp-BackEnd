@@ -22,7 +22,7 @@ export class FreeStockPreviewActivityService {
     const previewId = randomUUID();
     try {
       // Keep each statement below the database parameter limit for large Excel previews.
-      const batches = [];
+      const batches: Prisma.PrismaPromise<Prisma.BatchPayload>[] = [];
       for (let offset = 0; offset < items.length; offset += 500) {
         batches.push(
           this.prisma.freeStockReservationPreviewItem.createMany({
@@ -52,9 +52,23 @@ export class FreeStockPreviewActivityService {
     const rows = await this.prisma.$queryRaw<
       { id: number; isOpen: boolean; isBeingPreviewed: boolean }[]
     >`
-      SELECT stock."id",
-        stock."status" = 'OPEN' AS "isOpen",
-        CASE WHEN stock."status" = 'OPEN' THEN EXISTS (
+      WITH availability AS (
+        SELECT stock."id", stock."updatedAt",
+          (
+            stock."status" IN ('OPEN', 'RESERVED')
+            AND stock."stockQty" > COALESCE((
+              SELECT SUM(reservation."reservedQty")
+              FROM "FreeStockReservation" AS reservation
+              WHERE reservation."stockItemId" = stock."id"
+                AND reservation."releasedAt" IS NULL
+                AND reservation."closedAt" IS NULL
+            ), 0)
+          ) AS "isOpen"
+        FROM "FreeStockItem" AS stock
+        WHERE stock."id" IN (${Prisma.join(stockItemIds)})
+      )
+      SELECT stock."id", stock."isOpen",
+        CASE WHEN stock."isOpen" THEN EXISTS (
           SELECT 1
           FROM "FreeStockReservationPreviewItem" AS preview
           WHERE preview."stockItemId" = stock."id"
@@ -62,12 +76,15 @@ export class FreeStockPreviewActivityService {
             AND preview."salesUserId" <> ${salesUserId}
             AND preview."expiresAt" > CURRENT_TIMESTAMP
         ) ELSE FALSE END AS "isBeingPreviewed"
-      FROM "FreeStockItem" AS stock
-      WHERE stock."id" IN (${Prisma.join(stockItemIds)})
+      FROM availability AS stock
     `;
-    const openIds = new Set(rows.filter((row) => row.isOpen).map((row) => row.id));
+    const openIds = new Set(
+      rows.filter((row) => row.isOpen).map((row) => row.id),
+    );
     return {
-      stockItemIds: rows.filter((row) => row.isBeingPreviewed).map((row) => row.id),
+      stockItemIds: rows
+        .filter((row) => row.isBeingPreviewed)
+        .map((row) => row.id),
       staleStockItemIds: stockItemIds.filter((id) => !openIds.has(id)),
     };
   }

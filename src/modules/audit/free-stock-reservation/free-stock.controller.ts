@@ -91,14 +91,14 @@ export class FreeStockController {
     summary:
       'Stock with status counts, stock totals and My Reservations summary',
     description:
-      'statusCounts retains the existing OPEN/RESERVED/CLOSED row counts. ' +
-      'statusSummary contains ALL/OPEN/RESERVED/CLOSED, each with count and stockQty (the exact Stock sum as a decimal string). ' +
+      'OPEN counts allocatable batches; RESERVED counts active reservations; CLOSED counts closed batches. ' +
+      'statusSummary contains ALL/OPEN/RESERVED/CLOSED, each with count and stockQty (physical stock for ALL/CLOSED, unreserved quantity for OPEN and reserved quantity for RESERVED). ' +
       'Filter by reservation owner zoneId and reservedDays (ALL, 0_30, 31_90, OVER_90). ' +
       'Summaries follow search, zoneId, reservedDays and mine, across all pages, independently of selected status. ' +
       'filterOptions.zones contains Sales Zone options independent of the selected filters. ' +
       'For SALES, myReservations contains count and stockQty for the logged-in user’s active RESERVED rows; ' +
       'it follows search/zone/age independently of status/mine and is null for ADMIN. ' +
-      'For status=RESERVED or mine=true, data is grouped by SO Number: each group has soNumber, rowCount, stockQty, reservedQty and items. Pagination counts SO groups. ' +
+      'For status=RESERVED or mine=true, data is grouped by SO Number: each group has soNumber, rowCount, stockQty, reservedQty and items. Pagination counts individual reservations. ' +
       'Other statuses retain the flat stock-row response. mine=true returns RESERVED rows only. ' +
       'Allocation preview lines contain an allocations array: stockItemId, storageBin, batch, certificateNo, stockQty and allocatedQty. Partial/unavailable quantities remain in pendingQty.',
   })
@@ -162,8 +162,10 @@ export class FreeStockController {
 
   @Get('stocks/:id')
   @ApiOperation({ summary: 'One current or historical stock occurrence' })
-  detail(@Param('id', ParseIntPipe) id: number, @Req() req: AuthRequest) {
-    return this.service.detail(id, Number(req.user.userId));
+  detail(@Param('id', ParseIntPipe) id: number, @Req() req: AuthRequest, @Query('reservationId') reservationId?: string) {
+    const selected = reservationId === undefined ? undefined : Number(reservationId);
+    if (selected !== undefined && (!Number.isSafeInteger(selected) || selected < 1)) throw new BadRequestException('Invalid reservation ID.');
+    return this.service.detail(id, Number(req.user.userId), selected);
   }
 
   @Get('stocks/:id/history')
@@ -411,7 +413,7 @@ export class FreeStockController {
       'Release all selected active reservations: own rows for SALES, any rows for ADMIN',
   })
   release(@Body() dto: ReleaseFreeStockDto, @Req() req: AuthRequest) {
-    return this.service.release(dto.stockItemIds, Number(req.user.userId));
+    return this.service.release(dto.reservationIds, Number(req.user.userId));
   }
 
   private file(file: Express.Multer.File | undefined): Express.Multer.File {

@@ -165,7 +165,7 @@ export class ReleaseFreeStockDto {
   @ArrayUnique()
   @IsInt({ each: true })
   @Min(1, { each: true })
-  stockItemIds!: number[];
+  reservationIds!: number[];
 }
 export class FreeStockSoDto {
   @ApiProperty()
