@@ -31,6 +31,8 @@ export type IbdPrintLog = {
   printerId: number;
   quantity: number;
   status: 'PENDING' | 'SENT' | 'FAILED' | 'UNKNOWN';
+  completedAt?: string;
+  error?: string;
 };
 
 type FilePrintStatus = 'NOT_PRINTED' | 'PENDING' | 'SENT' | 'UNKNOWN';
@@ -77,11 +79,27 @@ function uploadSummary<
   const { printLogs, ...metadata } = upload;
   const printStatus = filePrintStatus(printLogs);
 
+  const historyDate = (entry: IbdPrintLog) =>
+    entry.printedAt ?? entry.completedAt ?? entry.attemptedAt;
+
+  const printHistory = logs(printLogs)
+    .filter((entry) => entry.mode === 'ALL')
+    .sort((a, b) => historyDate(b).localeCompare(historyDate(a)))
+    .map((entry) => ({
+      status: entry.status,
+      error: entry.error ?? null,
+      printedBy: entry.printedBy,
+      printedAt: entry.printedAt,
+      attemptedAt: entry.attemptedAt,
+      completedAt: entry.completedAt ?? null,
+    }));
+
   return {
     ...metadata,
     ...latestPrint(printLogs),
     printStatus,
     canPrint: metadata.rowCount > 0 && printStatus === 'NOT_PRINTED',
+    printHistory,
   };
 }
 
@@ -100,12 +118,18 @@ function rowSummary<T extends { printLogs: Prisma.JsonValue }>(
     ...new Map(combinedLogs.map((entry) => [entry.jobId, entry])).values(),
   ];
 
+  const historyDate = (entry: IbdPrintLog) =>
+    entry.printedAt ?? entry.completedAt ?? entry.attemptedAt;
+
   const printHistory = uniqueLogs
-    .filter((entry) => entry.status === 'SENT' && entry.printedAt)
-    .sort((a, b) => b.printedAt!.localeCompare(a.printedAt!))
+    .sort((a, b) => historyDate(b).localeCompare(historyDate(a)))
     .map((entry) => ({
+      status: entry.status,
+      error: entry.error ?? null,
       printedBy: entry.printedBy,
       printedAt: entry.printedAt,
+      attemptedAt: entry.attemptedAt,
+      completedAt: entry.completedAt ?? null,
     }));
 
   return {

@@ -36,6 +36,8 @@ import {
   ReleaseFreeStockDto,
   ReserveFreeStockDto,
   StockSnapshotDto,
+  FreeStockSoDto,
+  FreeStockSoDetailDto,
 } from './free-stock.dto';
 import { FreeStockPreviewActivityService } from './free-stock-preview-activity.service';
 import { FreeStockService } from './free-stock.service';
@@ -110,13 +112,28 @@ export class FreeStockController {
     description:
       'ADMIN sees all distinct SO Numbers. ' +
       'SALES sees only SO Numbers reserved by the logged-in user. ' +
-      'Each SO includes requestedBy and requestedAt from its latest visible active reservation. ' +
+      'Each SO includes requestedBy and reservedAt from its latest visible active reservation. ' +
       'Supports search and pagination.',
   })
   distinctSo(@Query() query: FreeStockPageDto, @Req() req: AuthRequest) {
     return this.service.distinctSo(query, Number(req.user.userId));
   }
+  @Get('distinct-so/details')
+  @ApiOperation({
+    summary: 'View active reserved items of one SO Number',
+  })
+  viewSo(@Query() query: FreeStockSoDetailDto, @Req() req: AuthRequest) {
+    return this.service.viewSo(query.soNumber, query, Number(req.user.userId));
+  }
 
+  @Post('distinct-so/release')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Release active reservations of one SO Number',
+  })
+  releaseSo(@Body() dto: FreeStockSoDto, @Req() req: AuthRequest) {
+    return this.service.releaseSo(dto.soNumber, Number(req.user.userId));
+  }
   @Get('distinct-so/export')
   @ApiOperation({
     summary: 'Download active reserved stock rows of one SO Number as Excel',
