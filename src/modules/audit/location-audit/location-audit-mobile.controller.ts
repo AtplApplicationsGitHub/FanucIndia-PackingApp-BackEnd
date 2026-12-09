@@ -1,8 +1,9 @@
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Req } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiHeader, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
 import { IsArray, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import { AuthRequest } from '../../auth/types/auth-request.type';
 import { Roles } from '../../auth/roles.decorator';
+import { readAuditDownloadOwner } from '../shared/audit-download-owner';
 import { LocationAuditMobileService } from './location-audit-mobile.service';
 
 class SubmitLocationBinDto {
@@ -25,6 +26,10 @@ class SubmitLocationBinDto {
 
 @ApiTags('Location Audit - Handheld')
 @ApiBearerAuth()
+@ApiHeader({
+  name: 'X-Audit-Device-Id',
+  description: 'Device and server identifier. Required for downloads and for uploading work from claimed bins.',
+})
 @Roles('USER')
 @Controller('location-audit/mobile')
 export class LocationAuditMobileController {
@@ -33,13 +38,13 @@ export class LocationAuditMobileController {
   @Get('my-tasks')
   @ApiOperation({ summary: 'List audits with pending bins assigned to the signed-in operator' })
   myTasks(@Req() req: AuthRequest) {
-    return this.mobile.myTasks(Number(req.user.userId));
+    return this.mobile.myTasks(Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']));
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Download assigned bins and expected orders. First download locks audit deletion.' })
   download(@Param('id', ParseIntPipe) id: number, @Req() req: AuthRequest) {
-    return this.mobile.download(id, Number(req.user.userId));
+    return this.mobile.download(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']));
   }
 
   @Post(':id/racks/submit')
@@ -50,7 +55,7 @@ export class LocationAuditMobileController {
     @Body() dto: SubmitLocationBinDto,
     @Req() req: AuthRequest,
   ) {
-    return this.mobile.submitRack(id, Number(req.user.userId), dto);
+    return this.mobile.submitRack(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']), dto);
   }
 
   @Post(':id/bins/:binId/submit')
@@ -62,6 +67,6 @@ export class LocationAuditMobileController {
     @Body() dto: SubmitLocationBinDto,
     @Req() req: AuthRequest,
   ) {
-    return this.mobile.submit(id, binId, Number(req.user.userId), dto);
+    return this.mobile.submit(id, binId, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']), dto);
   }
 }

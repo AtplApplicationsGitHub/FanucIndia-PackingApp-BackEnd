@@ -2,23 +2,38 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { AUDIT_OPERATOR_OPEN_STATUSES, AUDIT_STATUS, AuditStatus } from '../shared/audit.constants';
+import { assertAuditDownloadOwner, auditDownloadedElsewhere } from '../shared/audit-download-owner';
 import { classifyLocationReads } from './location-audit-scan';
 
-const auditFields = { id: true, auditNo: true, auditName: true, plantCode: true, status: true } as const;
+const auditFields = { id: true, auditNo: true, auditName: true, plantCode: true, status: true, createdAt: true } as const;
+
+export function foreignLocationAuditBin(operatorId: number, ownerId: string | null): Prisma.LocationAuditBinWhereInput {
+  return {
+    operatorId,
+    uploadedAt: null,
+    AND: [
+      { downloadOwnerId: { not: null } },
+      ...(ownerId ? [{ NOT: { downloadOwnerId: ownerId } }] : []),
+    ],
+  };
+}
 
 @Injectable()
 export class LocationAuditMobileService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async myTasks(operatorId: number) {
+  async myTasks(operatorId: number, ownerId: string | null) {
     const tasks = await this.prisma.locationAudit.findMany({
       where: {
         status: { in: AUDIT_OPERATOR_OPEN_STATUSES },
-        bins: { some: { operatorId, uploadedAt: null } },
+        bins: {
+          some: { operatorId, uploadedAt: null },
+          none: foreignLocationAuditBin(operatorId, ownerId),
+        },
       },
       select: {
         ...auditFields,
-        bins: { where: { operatorId }, select: { downloadedAt: true, uploadedAt: true, masterBarcode: true } },
+        bins: { where: { operatorId }, select: { downloadedAt: true, downloadOwnerId: true, uploadedAt: true, masterBarcode: true } },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
@@ -26,6 +41,8 @@ export class LocationAuditMobileService {
       const pending = bins.filter((bin) => !bin.uploadedAt);
       return {
         ...audit,
+        // Pre-migration downloads can continue from the saved copy but cannot be claimed by another handheld.
+        canDownload: pending.every((bin) => bin.downloadOwnerId !== null || bin.downloadedAt === null),
         pendingBins: pending.length,
         pendingRacks: new Set(pending.map((bin) => bin.masterBarcode)).size,
         rackCount: new Set(bins.map((bin) => bin.masterBarcode)).size,
@@ -35,7 +52,8 @@ export class LocationAuditMobileService {
     return { message: 'Location Audit tasks fetched successfully.', data };
   }
 
-  async download(id: number, operatorId: number) {
+  async download(id: number, operatorId: number, ownerId: string | null) {
+    if (!ownerId) throw new BadRequestException('Update the handheld app before downloading audits.');
     const data = await this.prisma.$transaction(async (tx) => {
       await this.lockAudit(tx, id);
       const audit = await tx.locationAudit.findUniqueOrThrow({
@@ -47,6 +65,7 @@ export class LocationAuditMobileService {
             orderBy: { storageBin: 'asc' },
             select: {
               id: true, storageBin: true, masterBarcode: true, uploadedAt: true, scanResult: true,
+              downloadedAt: true, downloadOwnerId: true,
               expectedOrders: {
                 orderBy: { rowNumber: 'asc' },
                 select: { id: true, soNo: true, ydNumber: true },
@@ -60,12 +79,18 @@ export class LocationAuditMobileService {
           audit.bins.every((bin) => bin.uploadedAt)) {
         throw new ConflictException('Your bins for this audit have already been submitted.');
       }
+      const pending = audit.bins.filter((bin) => !bin.uploadedAt);
+      if (pending.some((bin) =>
+        bin.downloadOwnerId === null ? bin.downloadedAt !== null : bin.downloadOwnerId !== ownerId,
+      )) {
+        throw auditDownloadedElsewhere();
+      }
       if (audit.status === AUDIT_STATUS.ASSIGNED) {
         await tx.locationAudit.update({ where: { id }, data: { status: AUDIT_STATUS.IN_PROGRESS } });
       }
       await tx.locationAuditBin.updateMany({
-        where: { auditId: id, operatorId, downloadedAt: null },
-        data: { downloadedAt: new Date() },
+        where: { auditId: id, operatorId, uploadedAt: null, downloadedAt: null, downloadOwnerId: null },
+        data: { downloadedAt: new Date(), downloadOwnerId: ownerId },
       });
       const groups = new Map<string, typeof audit.bins>();
       for (const bin of audit.bins) {
@@ -101,7 +126,8 @@ export class LocationAuditMobileService {
         levels.sort((a, b) => a.storageBin.localeCompare(b.storageBin, 'en', { numeric: true }));
         return { masterBarcode, levels };
       });
-      return { ...audit, racks, status: AUDIT_STATUS.IN_PROGRESS };
+      const bins = audit.bins.map(({ downloadOwnerId: _owner, downloadedAt: _downloadedAt, ...bin }) => bin);
+      return { ...audit, bins, racks, status: AUDIT_STATUS.IN_PROGRESS };
     });
     return { message: 'Location Audit downloaded.', data };
   }
@@ -109,6 +135,7 @@ export class LocationAuditMobileService {
   async submitRack(
     id: number,
     operatorId: number,
+    ownerId: string | null,
     input: { masterBarcode: string; submissionId: string; codes: string[] },
   ) {
     const codes = [...new Set(input.codes.map((code) => code.trim().toUpperCase()))].sort();
@@ -120,6 +147,7 @@ export class LocationAuditMobileService {
         include: { expectedOrders: { orderBy: { rowNumber: 'asc' } } },
       });
       if (!bins.length) throw new ForbiddenException('This rack is not assigned to you in this audit.');
+      for (const bin of bins) assertAuditDownloadOwner(bin.downloadOwnerId, ownerId);
 
       const submitted = bins.filter((bin) => bin.uploadedAt && bin.submissionId === input.submissionId);
       if (submitted.length) {
@@ -188,6 +216,7 @@ export class LocationAuditMobileService {
     id: number,
     binId: number,
     operatorId: number,
+    ownerId: string | null,
     input: { masterBarcode: string; submissionId: string; codes: string[] },
   ) {
     const codes = [...new Set(input.codes.map((code) => code.trim().toUpperCase()))];
@@ -199,6 +228,7 @@ export class LocationAuditMobileService {
       });
       if (!bin) throw new NotFoundException('Location Audit bin was not found.');
       if (bin.operatorId !== operatorId) throw new ForbiddenException('This bin is not assigned to you.');
+      assertAuditDownloadOwner(bin.downloadOwnerId, ownerId);
       if (bin.masterBarcode !== input.masterBarcode) throw new BadRequestException('Master barcode does not match this bin.');
       const result = classifyLocationReads(bin.expectedOrders, codes);
 

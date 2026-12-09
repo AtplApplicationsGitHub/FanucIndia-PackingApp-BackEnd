@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagg
 import { Roles } from '../auth/roles.decorator';
 import { AuthRequest } from '../auth/types/auth-request.type';
 import { AuditService } from './audit.service';
+import { readAuditDownloadOwner } from './shared/audit-download-owner';
 
 @ApiTags('Audit - Common (Handheld)')
 @ApiBearerAuth()
@@ -21,6 +22,6 @@ export class AuditMobileController {
   })
   @ApiResponse({ status: 200, description: 'Open audit counts per audit type for the logged-in operator' })
   getMyTaskCounts(@Req() req: AuthRequest) {
-    return this.auditService.getMyTaskCounts(Number(req.user.userId));
+    return this.auditService.getMyTaskCounts(Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']));
   }
 }

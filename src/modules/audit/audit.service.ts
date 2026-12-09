@@ -21,6 +21,7 @@ import { QueryAuditStatusCountsDto } from './dto/query-audit-status-counts.dto';
 import { QueryAuditListDto } from './dto/query-audit-list.dto';
 import { BomAuditService } from './bom-completeness/bom-audit.service';
 import { LocationAuditService } from './location-audit/location-audit.service';
+import { foreignLocationAuditBin } from './location-audit/location-audit-mobile.service';
 
 type AuditCountWhere = {
   status: AuditStatus;
@@ -283,18 +284,27 @@ export class AuditService {
     };
   }
 
-  async getMyTaskCounts(operatorId: number) {
+  async getMyTaskCounts(operatorId: number, ownerId: string | null = null) {
     const data = await Promise.all(
       AUDIT_TYPE_VALUES.map(async (auditType) => {
         if (auditType === AUDIT_TYPE.LOCATION_AUDIT) {
-          const [assigned, inProgress] = await Promise.all(
-            [null, { not: null }].map((downloadedAt) => this.prisma.locationAudit.count({
+          const pendingBin = { operatorId, uploadedAt: null };
+          const downloadedBin = { ...pendingBin, downloadedAt: { not: null } };
+          const foreignBin = foreignLocationAuditBin(operatorId, ownerId);
+          const [assigned, inProgress] = await Promise.all([
+            this.prisma.locationAudit.count({
               where: {
                 status: { in: AUDIT_OPERATOR_OPEN_STATUSES },
-                bins: { some: { operatorId, uploadedAt: null, downloadedAt } },
+                bins: { some: pendingBin, none: { OR: [foreignBin, downloadedBin] } },
               },
-            })),
-          );
+            }),
+            this.prisma.locationAudit.count({
+              where: {
+                status: { in: AUDIT_OPERATOR_OPEN_STATUSES },
+                bins: { some: downloadedBin, none: foreignBin },
+              },
+            }),
+          ]);
           return { auditType, label: AUDIT_TYPE_LABELS[auditType], available: true, assigned, inProgress, total: assigned + inProgress };
         }
         const counter = this.counters[auditType];
