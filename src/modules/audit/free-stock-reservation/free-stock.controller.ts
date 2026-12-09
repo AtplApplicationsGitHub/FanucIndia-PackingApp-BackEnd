@@ -115,7 +115,7 @@ export class FreeStockController {
       'Each SO includes requestedBy and reservedAt from its latest visible active reservation. ' +
       'Supports search and pagination.',
   })
-  distinctSo(@Query() query: FreeStockPageDto, @Req() req: AuthRequest) {
+  distinctSo(@Query() query: FreeStockQueryDto, @Req() req: AuthRequest) {
     return this.service.distinctSo(query, Number(req.user.userId));
   }
   @Get('distinct-so/details')

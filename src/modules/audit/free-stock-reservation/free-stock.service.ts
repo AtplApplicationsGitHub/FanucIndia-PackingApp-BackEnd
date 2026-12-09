@@ -561,7 +561,7 @@ export class FreeStockService {
     };
   }
 
-  async distinctSo(query: FreeStockPageDto, userId: number) {
+  async distinctSo(query: FreeStockQueryDto, userId: number) {
     const actor = await this.actor(userId);
     const search = query.search?.trim();
     const where: Prisma.FreeStockReservationWhereInput = {
@@ -580,7 +580,23 @@ export class FreeStockService {
       },
       ...(actor.role === 'SALES' ? { reservedById: actor.id } : {}),
     };
+    if (query.zoneId !== undefined) {
+      where.reservedZoneId = query.zoneId;
+    }
 
+    if (query.reservedDays && query.reservedDays !== 'ALL') {
+      const today = this.istDay(new Date());
+
+      const start = (daysAgo: number) =>
+        new Date(today - daysAgo * 86400000 - 19800000);
+
+      where.reservedAt =
+        query.reservedDays === '0_30'
+          ? { gte: start(30), lt: start(-1) }
+          : query.reservedDays === '31_90'
+            ? { gte: start(90), lt: start(30) }
+            : { lt: start(90) };
+    }
     const { total, pageGroups, latestBySo, stockBySo } =
       await this.prisma.$transaction(
         async (tx) => {

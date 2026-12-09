@@ -87,7 +87,6 @@ export class FreeStockQueryDto extends FreeStockPageDto {
   @IsBoolean()
   mine?: boolean;
 }
-
 export class StockSnapshotDto {
   @ApiProperty({ description: 'Token returned by the preview for this file.' })
   @IsString()
