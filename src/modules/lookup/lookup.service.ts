@@ -1,6 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { isIP } from 'node:net';
 import { PrismaService } from '../../prisma.service';
-import { BadRequestException } from '@nestjs/common';
 import { CreateProductDto } from './dto/createProductDto';
 import { UpdateProductDto } from './dto/updateProductDto';
 import { CreateTransporterDto } from './dto/createTransporterDto';
@@ -19,6 +19,7 @@ import { CreateMaterialBarcodeDto } from './dto/createMaterialBarcodeDto';
 import { UpdateMaterialBarcodeDto } from './dto/updateMaterialBarcodeDto';
 import { Workbook } from 'exceljs';
 import { Response } from 'express';
+import { sendPrinterTestLabel } from './printer-test-label';
 
 @Injectable()
 export class LookupService {
@@ -396,6 +397,25 @@ export class LookupService {
 
   getPrinters() {
     return this.prisma.printer.findMany({ orderBy: { id: 'asc' } });
+  }
+
+  async printTestLabel(printerId: number, quantity: number) {
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10) {
+      throw new BadRequestException('Choose between 1 and 10 copies.');
+    }
+
+    const printer = await this.prisma.printer.findUnique({
+      where: { id: printerId },
+      select: { name: true },
+    });
+    if (!printer) throw new NotFoundException('Printer was not found in Printers Master.');
+
+    const host = printer.name.trim();
+    if (!isIP(host)) {
+      throw new BadRequestException('The selected printer must have an IP address in Printers Master.');
+    }
+    await sendPrinterTestLabel(host, quantity);
+    return { message: 'Test label sent to the network printer.' };
   }
 
   async createPrinter(dto: CreatePrinterDto) {

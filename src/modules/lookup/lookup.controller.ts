@@ -8,6 +8,7 @@ import {
   Body,
   UseGuards,
   ParseIntPipe,
+  DefaultValuePipe,
   UploadedFile,
   UseInterceptors,
   Res,
@@ -244,6 +245,15 @@ export class LookupController {
   @ApiOperation({ summary: 'Get all printers' })
   getPrinters() {
     return this.lookupService.getPrinters();
+  }
+
+  @Post('printers/:id/test-label')
+  @ApiOperation({ summary: 'Send a 50 × 25 mm test label to a printer in Printers Master' })
+  printTestLabel(
+    @Param('id', ParseIntPipe) id: number,
+    @Body('quantity', new DefaultValuePipe(1), ParseIntPipe) quantity: number,
+  ) {
+    return this.lookupService.printTestLabel(id, quantity);
   }
 
   @Post('printers')
