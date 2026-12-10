@@ -747,7 +747,27 @@ export class FreeStockService {
     if (!item) throw new NotFoundException('Stock item not found.');
     const selected = reservationId === undefined ? undefined : item.reservations.find((r) => r.id === reservationId);
     if (reservationId !== undefined && !selected) throw new NotFoundException('Reservation not found for this stock item.');
-    return { data: this.display(item, actor, selected) };
+    const today = this.istDay(new Date());
+    return {
+      data: this.display(item, actor, selected),
+      activeReservations:
+        item.status === 'CLOSED'
+          ? []
+          : item.reservations
+              .filter((r) => !r.releasedAt && !r.closedAt)
+              .map((r) => ({
+                id: r.id,
+                reservedByName: r.reservedByName,
+                reservedZoneName: r.reservedZoneName,
+                soNumber: r.soNumber,
+                reservedQty: r.reservedQty.toFixed(),
+                reservedAt: r.reservedAt,
+                reservedDays: Math.max(
+                  0,
+                  Math.round((today - this.istDay(r.reservedAt)) / 86400000),
+                ),
+              })),
+    };
   }
 
   private display(item: StockRecord, actor: Actor, selected?: StockRecord['reservations'][number] | null) {
