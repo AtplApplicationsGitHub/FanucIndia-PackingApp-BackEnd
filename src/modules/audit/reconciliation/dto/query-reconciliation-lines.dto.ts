@@ -9,6 +9,9 @@ import {
   RECON_LINE_STATUS_FILTER,
   RECON_LINE_STATUS_FILTER_VALUES,
 } from '../../bom-completeness/bom-reconciliation.service';
+import { LOCATION_RECON_CATEGORIES } from '../location-audit-reconciliation-evidence';
+
+const CATEGORIES = [...RECON_CATEGORY_VALUES, ...LOCATION_RECON_CATEGORIES];
 
 const trimOrUndefined = ({ value }: { value: unknown }) =>
   value === undefined || value === null || String(value).trim() === ''
@@ -16,7 +19,7 @@ const trimOrUndefined = ({ value }: { value: unknown }) =>
     : String(value).trim();
 
 export class QueryReconciliationLinesDto {
-  @ApiPropertyOptional({ description: 'Search by storage bin or material code', example: 'A06B' })
+  @ApiPropertyOptional({ description: 'Search audit evidence (Location Audit also supports SO, YD, rack and scanned code)', example: 'A06B' })
   @Transform(trimOrUndefined)
   @IsOptional()
   @IsString()
@@ -33,13 +36,13 @@ export class QueryReconciliationLinesDto {
   @ApiPropertyOptional({
     description:
       'ALL = every line (incl. Valid and, while In Progress, locations not uploaded yet); ALL_EXCEPT_VALID = discrepancies only',
-    enum: RECON_CATEGORY_VALUES,
+    enum: CATEGORIES,
     default: RECON_CATEGORY.ALL,
   })
   @Transform(({ value }) => trimOrUndefined({ value })?.toUpperCase())
   @IsOptional()
-  @IsIn(RECON_CATEGORY_VALUES, {
-    message: `category must be one of: ${RECON_CATEGORY_VALUES.join(', ')}`,
+  @IsIn(CATEGORIES, {
+    message: `category must be one of: ${CATEGORIES.join(', ')}`,
   })
   category?: string;
 

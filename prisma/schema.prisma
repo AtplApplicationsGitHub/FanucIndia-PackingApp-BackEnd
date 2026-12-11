@@ -1099,6 +1099,8 @@ model LocationAudit {
   createdById   Int?
   createdByName String
   createdAt     DateTime           @default(now()) @db.Timestamptz(3)
+  closedAt      DateTime?          @db.Timestamptz(3)
+  closedByName  String?
   createdBy     User?              @relation(fields: [createdById], references: [id], onDelete: SetNull)
   bins          LocationAuditBin[]
 
@@ -1118,6 +1120,7 @@ model LocationAuditBin {
   uploadedAt     DateTime?                    @db.Timestamptz(3)
   submissionId  String?                      @db.VarChar(36)
   scanResult     Json?
+  reconciliationReviews Json      @default("{}")
   audit          LocationAudit                @relation(fields: [auditId], references: [id], onDelete: Cascade)
   operator       User?                        @relation(fields: [operatorId], references: [id], onDelete: SetNull)
   expectedOrders LocationAuditExpectedOrder[]

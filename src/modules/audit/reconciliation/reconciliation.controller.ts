@@ -8,6 +8,7 @@ import {
   Post,
   Query,
   Req,
+  StreamableFile,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -42,7 +43,7 @@ export class ReconciliationController {
   @Get(':auditType/:id')
   @ApiOperation({
     summary:
-      'Audit reconciliation summary for BOM and Cycle Count. For Location Audit Phase A, returns read-only assignment details, expected SOs and YDs by bin, and canReview/canClose set to false.',
+      'Audit reconciliation summary for BOM, Cycle Count, and Location Audit.',
   })
   @ApiParam({
     name: 'auditType',
@@ -68,7 +69,7 @@ export class ReconciliationController {
   @ApiOperation({
     summary:
       'Audit lines for the Discrepancy table, filtered and paged on the server (search, storage bin, category, status). ' +
-      'Works for IN_PROGRESS BOM and Cycle Count audits too. Location Audit Phase A exposes expected orders in the detail endpoint.',
+      'In-progress Location Audits show uploaded scan evidence. Review is enabled once every bin is uploaded.',
   })
   @ApiParam({
     name: 'auditType',
@@ -84,6 +85,17 @@ export class ReconciliationController {
     @Query() query: QueryReconciliationLinesDto,
   ) {
     return this.reconciliationService.lines(auditType, id, query);
+  }
+
+  @Get('LOCATION_AUDIT/:id/report')
+  @ApiOperation({ summary: 'Download the submitted Location Audit scan evidence and reconciliation report' })
+  async locationReport(@Param('id', ParseIntPipe) id: number) {
+    const { buffer, fileName } = await this.reconciliationService.locationReport(id);
+    return new StreamableFile(buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="${fileName}"`,
+      length: buffer.length,
+    });
   }
 
   @Patch(':auditType/:id/variances/bulk')
