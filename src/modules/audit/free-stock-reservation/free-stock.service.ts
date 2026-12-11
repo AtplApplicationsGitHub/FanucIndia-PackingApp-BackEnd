@@ -89,6 +89,47 @@ export class FreeStockService {
     );
   }
 
+  async reservationRecipients(userId: number) {
+    await this.actor(userId, ['ADMIN']);
+    const users = await this.prisma.user.findMany({
+      where: {
+        id: { not: userId },
+        OR: [{ role: 'ADMIN' }, { role: 'SALES', salesZoneId: { not: null } }],
+      },
+      select: { id: true, name: true, email: true, role: true, salesZone: { select: { name: true } } },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+    return { data: users };
+  }
+
+  private async reservationOwner(actor: Actor, ownerId?: number): Promise<Actor> {
+    if (ownerId != null && ownerId !== actor.id && actor.role !== 'ADMIN') {
+      throw new ForbiddenException('Only an Admin can reserve for another user.');
+    }
+    const owner = ownerId == null || ownerId === actor.id
+      ? actor
+      : await this.actor(ownerId, ['SALES']);
+    this.requireSalesZone(owner);
+    return owner;
+  }
+
+  private requireSalesZone(user: Actor) {
+    if (user.role === 'SALES' && !user.salesZone) {
+      throw new BadRequestException(
+        'The Sales reservation owner must have a Sales Zone.',
+      );
+    }
+  }
+
+  private ownerFields(owner: Actor) {
+    return {
+      reservedById: owner.id,
+      reservedByName: owner.name,
+      reservedZoneId: owner.salesZone?.id ?? null,
+      reservedZoneName: owner.salesZone?.name ?? 'No Sales Zone',
+    };
+  }
+
   private async stockFileHash(path: string): Promise<string> {
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(path)) hash.update(chunk);
@@ -402,9 +443,9 @@ export class FreeStockService {
         count: items.length, stockQty: items.reduce((sum, item) => sum.plus(qty(item)), zero()).toFixed(),
       });
       const reserved = await tx.freeStockReservation.aggregate({ where: reservationWhere, _count: { _all: true }, _sum: { reservedQty: true } });
-      const mine = actor.role === 'SALES' ? await tx.freeStockReservation.aggregate({
+      const mine = await tx.freeStockReservation.aggregate({
         where: { ...reservationWhere, reservedById: actor.id }, _count: { _all: true }, _sum: { reservedQty: true },
-      }) : null;
+      });
       const statusSummary = {
         ALL: summarize(physical, (item) => item.stockQty),
         OPEN: summarize(open, available),
@@ -443,7 +484,7 @@ export class FreeStockService {
       return { data, groupedBy: groupBySo ? 'SO_NUMBER' : null, paginationUnit: 'STOCK_ROW',
         statusCounts: { OPEN: statusSummary.OPEN.count, RESERVED: statusSummary.RESERVED.count, CLOSED: statusSummary.CLOSED.count },
         statusSummary, filterOptions: { zones },
-        myReservations: mine ? { count: mine._count._all, stockQty: (mine._sum.reservedQty ?? zero()).toFixed() } : null,
+        myReservations: { count: mine._count._all, stockQty: (mine._sum.reservedQty ?? zero()).toFixed() },
         pagination: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) },
       };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30000 });
@@ -811,7 +852,6 @@ export class FreeStockService {
       shortageQty: shortage?.toFixed() ?? null,
       hasShortage: shortage ? shortage.greaterThan(0) : false,
       canReserve:
-        actor.role === 'SALES' &&
         Boolean(item.storageBin) &&
         selected == null &&
         item.status !== 'CLOSED' &&
@@ -820,6 +860,11 @@ export class FreeStockService {
         item.status === 'RESERVED' &&
         Boolean(reservation && !reservation.releasedAt && !reservation.closedAt) &&
         (actor.role === 'ADMIN' || reservation?.reservedById === actor.id),
+      canTransfer:
+        actor.role === 'ADMIN' &&
+        item.status === 'RESERVED' &&
+        reservation?.reservedById === actor.id &&
+        !reservation.releasedAt && !reservation.closedAt,
     };
   }
 
@@ -964,6 +1009,7 @@ export class FreeStockService {
 
   async reserve(dto: ReserveFreeStockDto, userId: number) {
     const actor = await this.actor(userId, ['SALES']);
+    await this.reservationOwner(actor, dto.ownerId);
     return this.processReservation(
       actor,
       normalizeReservationLines(dto.lines),
@@ -991,30 +1037,26 @@ export class FreeStockService {
     path: string,
     userId: number,
     sourceFileName: string,
+    ownerId?: number,
   ) {
-    const actor = await this.actor(userId, ['SALES']);
-    if (!actor.salesZone)
-      throw new BadRequestException(
-        'Your account must have a Sales Zone before reserving stock.',
-      );
+    const actor = await this.actor(userId);
+    const owner = await this.reservationOwner(actor, ownerId);
     const lines = await this.readReservations(path);
-    return this.previewAllocations(actor.id, lines, { sourceFileName });
+    return this.previewAllocations(actor.id, lines, { sourceFileName }, owner.id);
   }
 
   async previewSelectedReservation(dto: ReserveFreeStockDto, userId: number) {
-    const actor = await this.actor(userId, ['SALES']);
-    if (!actor.salesZone)
-      throw new BadRequestException(
-        'Your account must have a Sales Zone before reserving stock.',
-      );
+    const actor = await this.actor(userId);
+    const owner = await this.reservationOwner(actor, dto.ownerId);
     const lines = normalizeReservationLines(dto.lines);
-    return this.previewAllocations(actor.id, lines);
+    return this.previewAllocations(actor.id, lines, undefined, owner.id);
   }
 
   private async previewAllocations(
     userId: number,
     lines: ReservationInput[],
     options?: { sourceFileName: string | null },
+    ownerId = userId,
   ) {
     const preview = await this.locked((tx) => this.bulkAllocation(tx, lines));
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
@@ -1022,6 +1064,7 @@ export class FreeStockService {
       userId,
       preview.fingerprint,
       expiresAt,
+      ownerId,
     );
     // Track the advisory badge after the stock transaction has released its lock.
     const previewActivityId = await this.previewActivity.record(
@@ -1044,14 +1087,11 @@ export class FreeStockService {
     dto: ConfirmSelectedFreeStockDto,
     userId: number,
   ) {
-    const actor = await this.actor(userId, ['SALES']);
-    if (!actor.salesZone)
-      throw new BadRequestException(
-        'Your account must have a Sales Zone before reserving stock.',
-      );
+    const actor = await this.actor(userId);
+    const owner = await this.reservationOwner(actor, dto.ownerId);
     const lines = normalizeReservationLines(dto.lines);
-    const approved = this.approvedBulkFingerprint(dto.previewToken, actor.id);
-    return this.confirmAllocation(actor, lines, approved, null);
+    const approved = this.approvedBulkFingerprint(dto.previewToken, actor.id, owner.id);
+    return this.confirmAllocation(actor, lines, approved, null, owner);
   }
 
   private async bulkAllocation(
@@ -1099,10 +1139,12 @@ export class FreeStockService {
     actorId: number,
     fingerprint: string,
     expiresAt: Date,
+    ownerId: number,
   ): string {
     const payload = Buffer.from(
       JSON.stringify({
         actorId,
+        ownerId,
         fingerprint,
         expiresAt: expiresAt.getTime(),
       }),
@@ -1113,7 +1155,7 @@ export class FreeStockService {
     return `${payload}.${signature}`;
   }
 
-  private approvedBulkFingerprint(token: string, actorId: number): string {
+  private approvedBulkFingerprint(token: string, actorId: number, ownerId: number): string {
     const invalid = () =>
       new ConflictException({
         code: 'FREE_STOCK_BULK_PREVIEW_EXPIRED',
@@ -1135,6 +1177,7 @@ export class FreeStockService {
       const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
       if (
         data.actorId !== actorId ||
+        (data.ownerId ?? data.actorId) !== ownerId ||
         typeof data.expiresAt !== 'number' ||
         data.expiresAt <= Date.now() ||
         typeof data.fingerprint !== 'string'
@@ -1151,15 +1194,13 @@ export class FreeStockService {
     previewToken: string,
     userId: number,
     sourceFileName: string,
+    ownerId?: number,
   ) {
-    const actor = await this.actor(userId, ['SALES']);
-    if (!actor.salesZone)
-      throw new BadRequestException(
-        'Your account must have a Sales Zone before reserving stock.',
-      );
-    const approved = this.approvedBulkFingerprint(previewToken, actor.id);
+    const actor = await this.actor(userId);
+    const owner = await this.reservationOwner(actor, ownerId);
+    const approved = this.approvedBulkFingerprint(previewToken, actor.id, owner.id);
     const lines = await this.readReservations(path);
-    return this.confirmAllocation(actor, lines, approved, sourceFileName);
+    return this.confirmAllocation(actor, lines, approved, sourceFileName, owner);
   }
 
   /** Both Excel and selected-row confirmations share the same atomic allocator. */
@@ -1168,6 +1209,7 @@ export class FreeStockService {
     lines: ReservationInput[],
     approved: string | null,
     sourceFileName: string | null,
+    owner = actor,
   ) {
     return this.locked(async (tx) => {
       const preview = await this.bulkAllocation(tx, lines);
@@ -1197,10 +1239,7 @@ export class FreeStockService {
             stockItemId: line.stockItemId,
             reservedQty: new Prisma.Decimal(line.allocatedQty),
             soNumber: line.soNumber,
-            reservedById: actor.id,
-            reservedByName: actor.name,
-            reservedZoneId: actor.salesZone!.id,
-            reservedZoneName: actor.salesZone!.name,
+            ...this.ownerFields(owner),
             reservedAt,
             sourceFileName,
           })),
@@ -1230,6 +1269,17 @@ export class FreeStockService {
           );
         }
       }
+      if (actor.role === 'ADMIN') {
+        await tx.freeStockReservationOwnershipEvent.create({
+          data: {
+            bulkReservationId,
+            actorId: actor.id,
+            actorName: actor.name,
+            ownerId: owner.id,
+            ownerName: owner.name,
+          },
+        });
+      }
       return {
         message:
           'Available allocations reserved successfully. Review any pending quantities below.',
@@ -1240,6 +1290,49 @@ export class FreeStockService {
           reservedRows: selected.length,
           canConfirm: false,
         },
+      };
+    });
+  }
+
+  async transfer(ids: number[], recipientId: number, userId: number) {
+    const actor = await this.actor(userId, ['ADMIN']);
+    if (recipientId === actor.id) {
+      throw new BadRequestException('Choose another user to receive these reservations.');
+    }
+    const owner = await this.actor(recipientId);
+    this.requireSalesZone(owner);
+
+    return this.locked(async (tx) => {
+      for (let offset = 0; offset < ids.length; offset += 500) {
+        const chunk = ids.slice(offset, offset + 500);
+        const changed = await tx.freeStockReservation.updateMany({
+          where: {
+            id: { in: chunk },
+            reservedById: actor.id,
+            releasedAt: null,
+            closedAt: null,
+            stockItem: { status: 'RESERVED' },
+          },
+          data: this.ownerFields(owner),
+        });
+        if (changed.count !== chunk.length) {
+          throw new ConflictException(
+            'Every selected reservation must still be active and owned by you. Nothing was transferred.',
+          );
+        }
+        await tx.freeStockReservationOwnershipEvent.create({
+          data: {
+            reservationIds: chunk,
+            actorId: actor.id,
+            actorName: actor.name,
+            ownerId: owner.id,
+            ownerName: owner.name,
+          },
+        });
+      }
+      return {
+        message: `Transferred ${ids.length} reservation(s) to ${owner.name}.`,
+        data: { transferredRows: ids.length },
       };
     });
   }

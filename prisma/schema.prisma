@@ -886,6 +886,20 @@ model FreeStockReservation {
 }
 
 
+/// Records Admin allocations and transfers independently of reservation archiving.
+model FreeStockReservationOwnershipEvent {
+  id                Int      @id @default(autoincrement())
+  bulkReservationId String?  @db.VarChar(36)
+  reservationIds    Int[]    @default([])
+  actorId           Int
+  actorName         String   @db.VarChar(255)
+  ownerId           Int
+  ownerName         String   @db.VarChar(255)
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([bulkReservationId])
+}
+
 model CycleCountAudit {
   id                 Int      @id @default(autoincrement())
   auditNo            String   @unique @db.VarChar(30)

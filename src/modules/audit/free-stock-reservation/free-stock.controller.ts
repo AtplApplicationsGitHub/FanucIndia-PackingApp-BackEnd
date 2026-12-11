@@ -33,11 +33,13 @@ import {
   FreeStockPageDto,
   FreeStockPreviewActivityQueryDto,
   FreeStockQueryDto,
+  FreeStockReservationOwnerDto,
   ReleaseFreeStockDto,
   ReserveFreeStockDto,
   StockSnapshotDto,
   FreeStockSoDto,
   FreeStockSoDetailDto,
+  TransferFreeStockDto,
 } from './free-stock.dto';
 import { FreeStockPreviewActivityService } from './free-stock-preview-activity.service';
 import { FreeStockService } from './free-stock.service';
@@ -77,8 +79,8 @@ export class FreeStockController {
 
   @Delete('reservation-preview-activity/:previewId')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles('SALES')
-  @ApiOperation({ summary: 'Clear the current Sales user’s preview indicator' })
+  @Roles('ADMIN', 'SALES')
+  @ApiOperation({ summary: 'Clear your reservation preview indicator' })
   async cancelPreviewActivity(
     @Param('previewId', new ParseUUIDPipe({ version: '4' })) previewId: string,
     @Req() req: AuthRequest,
@@ -325,9 +327,22 @@ export class FreeStockController {
     return this.service.reserve(dto, Number(req.user.userId));
   }
 
+  @Get('reservations/recipients')
+  @Roles('ADMIN')
+  recipients(@Req() req: AuthRequest) {
+    return this.service.reservationRecipients(Number(req.user.userId));
+  }
+
+  @Post('reservations/transfer')
+  @HttpCode(HttpStatus.OK)
+  @Roles('ADMIN')
+  transfer(@Body() dto: TransferFreeStockDto, @Req() req: AuthRequest) {
+    return this.service.transfer(dto.reservationIds, dto.recipientId, Number(req.user.userId));
+  }
+
   @Post('reservations/selected/preview')
   @HttpCode(HttpStatus.OK)
-  @Roles('SALES')
+  @Roles('ADMIN', 'SALES')
   @ApiOperation({
     summary:
       'Preview selected rows without saving: full, partial and unavailable allocations by automatic material-only',
@@ -340,7 +355,7 @@ export class FreeStockController {
   }
 
   @Post('reservations/selected/confirm')
-  @Roles('SALES')
+  @Roles('ADMIN', 'SALES')
   @ApiOperation({
     summary:
       'Confirm selected-row partial allocations after rechecking the signed preview; pending quantities are not reserved',
@@ -357,16 +372,17 @@ export class FreeStockController {
 
   @Post('reservations/bulk/preview')
   @HttpCode(HttpStatus.OK)
-  @Roles('SALES')
+  @Roles('ADMIN', 'SALES')
   @UseInterceptors(FreeStockUploadInterceptor)
   @ApiConsumes('multipart/form-data')
-  @ApiBody({ schema: FILE_BODY })
+  @ApiBody({ schema: { ...FILE_BODY, properties: { ...FILE_BODY.properties, ownerId: { type: 'integer' } } } })
   @ApiOperation({
     summary:
       'Preview automatic material-only allocations, including partial and unavailable rows; saves nothing',
   })
   previewBulk(
     @UploadedFile() file: Express.Multer.File | undefined,
+    @Body() dto: FreeStockReservationOwnerDto,
     @Req() req: AuthRequest,
   ) {
     const uploaded = this.file(file);
@@ -374,18 +390,19 @@ export class FreeStockController {
       uploaded.path,
       Number(req.user.userId),
       this.name(uploaded),
+      dto.ownerId,
     );
   }
 
   @Post('reservations/bulk/confirm')
-  @Roles('SALES')
+  @Roles('ADMIN', 'SALES')
   @UseInterceptors(FreeStockUploadInterceptor)
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
       ...FILE_BODY,
       required: ['file', 'previewToken'],
-      properties: { ...FILE_BODY.properties, previewToken: { type: 'string' } },
+      properties: { ...FILE_BODY.properties, previewToken: { type: 'string' }, ownerId: { type: 'integer' } },
     },
   })
   @ApiOperation({
@@ -403,6 +420,7 @@ export class FreeStockController {
       dto.previewToken,
       Number(req.user.userId),
       this.name(uploaded),
+      dto.ownerId,
     );
   }
 

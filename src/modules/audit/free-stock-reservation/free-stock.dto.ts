@@ -130,7 +130,17 @@ export class FreeStockReservationLineDto {
   soNumber!: string;
 }
 
-export class ReserveFreeStockDto {
+export class FreeStockReservationOwnerDto {
+  @ApiPropertyOptional({ description: 'Sales user to reserve for. Omit to reserve for yourself.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(2147483647)
+  ownerId?: number;
+}
+
+export class ReserveFreeStockDto extends FreeStockReservationOwnerDto {
   @ApiProperty({ type: [FreeStockReservationLineDto] })
   @IsArray()
   @ArrayMinSize(1)
@@ -148,7 +158,7 @@ export class ConfirmSelectedFreeStockDto extends ReserveFreeStockDto {
   previewToken!: string;
 }
 
-export class ConfirmBulkFreeStockDto {
+export class ConfirmBulkFreeStockDto extends FreeStockReservationOwnerDto {
   @ApiProperty({
     description:
       'Signed token returned by the bulk preview; valid for 15 minutes.',
@@ -167,6 +177,14 @@ export class ReleaseFreeStockDto {
   @Min(1, { each: true })
   reservationIds!: number[];
 }
+export class TransferFreeStockDto extends ReleaseFreeStockDto {
+  @ApiProperty({ description: 'Admin or Sales user who will receive these reservations.' })
+  @IsInt()
+  @Min(1)
+  @Max(2147483647)
+  recipientId!: number;
+}
+
 export class FreeStockSoDto {
   @ApiProperty()
   @IsString()
