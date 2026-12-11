@@ -16,11 +16,11 @@ export class AuditController {
 
   @Get('operators')
   @ApiOperation({
-    summary: 'Operator dropdown for every audit type: users with the USER role (id, name, email)',
+    summary: 'Operator dropdown, optionally filtered by granted audit module (id, name, email)',
   })
   @ApiResponse({ status: 200, description: 'List of operators' })
-  getOperators() {
-    return this.auditService.getOperators();
+  getOperators(@Query('auditType') auditType?: string) {
+    return this.auditService.getOperators(auditType);
   }
 
   @Get('statuses')

@@ -1,3 +1,5 @@
+import { RequireAuditModule } from '../shared/audit-module-access.guard';
+import { AUDIT_TYPE } from '../shared/audit.constants';
 import {
   Body,
   Controller,
@@ -36,6 +38,7 @@ import {
   description: 'Device and server identifier. Required to download an audit and work on a claimed audit.',
 })
 @Roles('USER')
+@RequireAuditModule(AUDIT_TYPE.BOM_COMPLETENESS)
 @Controller('bom-audit/mobile')
 export class BomAuditMobileController {
   constructor(private readonly mobileService: BomAuditMobileService) {}

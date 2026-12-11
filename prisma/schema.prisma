@@ -35,6 +35,10 @@ model User {
   accessErpBarcode         Boolean        @default(false)
   accessAttachment         Boolean        @default(false)
   accessManualFgLocation   Boolean        @default(false)
+  accessBomCompletenessAudit Boolean @default(false)
+  accessCycleCountAudit Boolean @default(false)
+  accessLocationAudit Boolean @default(false)
+  accessFreeStockAudit Boolean @default(false)
 
   sentSoChatMessages     SalesOrderChatMessage[] @relation("SoChatFrom")
   receivedSoChatMessages SalesOrderChatMessage[] @relation("SoChatTo")

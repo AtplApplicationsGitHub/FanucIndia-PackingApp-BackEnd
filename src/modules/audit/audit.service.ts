@@ -1,10 +1,11 @@
 import { CycleCountAuditService } from './cycle-count/cycle-count-audit.service';
 import {
-  BadRequestException, ConflictException, Injectable, NotFoundException, NotImplementedException,
+  BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, NotImplementedException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma.service';
 import { getIstTimestampRange } from '../../common/utils/date-only.util';
 import { AuditOperatorsService } from './shared/audit-operators.service';
+import { auditModuleAccessSelect, grantedAuditModules } from './shared/audit-module-access';
 import {
   AUDIT_EDITABLE_STATUSES,
   AUDIT_OPERATOR_OPEN_STATUSES,
@@ -81,8 +82,11 @@ export class AuditService {
     };
   }
 
-  getOperators() {
-    return this.operators.getOperators();
+  getOperators(auditType?: string) {
+    if (auditType !== undefined && !AUDIT_TYPE_VALUES.some((type) => type === auditType)) {
+      throw new BadRequestException('Invalid audit type.');
+    }
+    return this.operators.getOperators(auditType as AuditType | undefined);
   }
 
   getStatuses() {
@@ -285,8 +289,20 @@ export class AuditService {
   }
 
   async getMyTaskCounts(operatorId: number, ownerId: string | null = null) {
+    const operator = await this.prisma.user.findUnique({
+      where: { id: operatorId },
+      select: { role: true, ...auditModuleAccessSelect },
+    });
+    if (operator?.role !== 'USER') throw new ForbiddenException('This account is not a Terminal Operator.');
+    const auditModules = grantedAuditModules(operator);
     const data = await Promise.all(
       AUDIT_TYPE_VALUES.map(async (auditType) => {
+        if (!auditModules.includes(auditType)) {
+          return {
+            auditType, label: AUDIT_TYPE_LABELS[auditType], available: false,
+            assigned: 0, inProgress: 0, total: 0,
+          };
+        }
         if (auditType === AUDIT_TYPE.LOCATION_AUDIT) {
           const pendingBin = { operatorId, uploadedAt: null };
           const downloadedBin = { ...pendingBin, downloadedAt: { not: null } };
@@ -328,6 +344,7 @@ export class AuditService {
     return {
       message: 'My audit task counts fetched successfully.',
       data,
+      auditModules,
       countedStatuses: AUDIT_OPERATOR_OPEN_STATUSES,
       total: data.reduce((acc, row) => acc + row.total, 0),
     };

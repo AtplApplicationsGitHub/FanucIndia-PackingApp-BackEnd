@@ -1,5 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../prisma.service';
+import { auditModuleAccessFields, auditModuleAccessSelect } from './audit-module-access';
+import { AUDIT_TYPE_LABELS, type AuditType } from './audit.constants';
 
 export const AUDIT_OPERATOR_ROLE = 'USER';
 
@@ -12,9 +14,9 @@ export interface AuditOperator {
 export class AuditOperatorsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getOperators() {
+  async getOperators(auditType?: AuditType) {
     const operators = await this.prisma.user.findMany({
-      where: { role: AUDIT_OPERATOR_ROLE },
+      where: { role: AUDIT_OPERATOR_ROLE, ...(auditType && { [auditModuleAccessFields[auditType]]: true }) },
       select: { id: true, name: true, email: true },
       orderBy: { name: 'asc' },
     });
@@ -25,12 +27,12 @@ export class AuditOperatorsService {
     };
   }
 
-  async checkOperatorIds(ids: number[], db: Pick<PrismaService, 'user'> = this.prisma) {
+  async checkOperatorIds(ids: number[], auditType: AuditType, db: Pick<PrismaService, 'user'> = this.prisma) {
     const unique = [...new Set(ids)];
     const users = unique.length
       ? await db.user.findMany({
           where: { id: { in: unique } },
-          select: { id: true, name: true, role: true },
+          select: { id: true, name: true, role: true, ...auditModuleAccessSelect },
         })
       : [];
     const byId = new Map(users.map((u) => [u.id, u]));
@@ -38,17 +40,19 @@ export class AuditOperatorsService {
     const valid = new Map<number, AuditOperator>();
     const notFound: number[] = [];
     const notOperator: { id: number; name: string; role: string }[] = [];
+    const notGranted: AuditOperator[] = [];
     for (const id of unique) {
       const user = byId.get(id);
       if (!user) notFound.push(id);
       else if (user.role !== AUDIT_OPERATOR_ROLE) notOperator.push(user);
+      else if (!user[auditModuleAccessFields[auditType]]) notGranted.push({ id: user.id, name: user.name });
       else valid.set(id, { id: user.id, name: user.name });
     }
-    return { valid, notFound, notOperator };
+    return { valid, notFound, notOperator, notGranted };
   }
 
-  async getOperatorOrThrow(id: number): Promise<AuditOperator> {
-    const { valid, notFound, notOperator } = await this.checkOperatorIds([id]);
+  async getOperatorOrThrow(id: number, auditType: AuditType): Promise<AuditOperator> {
+    const { valid, notFound, notOperator, notGranted } = await this.checkOperatorIds([id], auditType);
     if (notFound.length) {
       throw new BadRequestException({
         code: 'OPERATOR_NOT_FOUND',
@@ -59,6 +63,12 @@ export class AuditOperatorsService {
       throw new BadRequestException({
         code: 'INVALID_OPERATOR',
         message: `User ID ${id} (${notOperator[0].name}) is not a Terminal Operator (role ${AUDIT_OPERATOR_ROLE}).`,
+      });
+    }
+    if (notGranted.length) {
+      throw new BadRequestException({
+        code: 'OPERATOR_MODULE_ACCESS_DENIED',
+        message: `Operator ID ${id} does not have access to ${AUDIT_TYPE_LABELS[auditType]}.`,
       });
     }
     return valid.get(id)!;

@@ -1,3 +1,4 @@
+import { grantedAuditModules } from '../audit/shared/audit-module-access';
 import {
   Injectable,
   UnauthorizedException,
@@ -302,6 +303,7 @@ export class AuthService {
         name: user.name,
         email: user.email,
         role: user.role,
+        auditModules: grantedAuditModules(user),
       },
     };
   }

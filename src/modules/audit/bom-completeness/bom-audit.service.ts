@@ -32,7 +32,7 @@ import { decodeUploadFileName } from '../shared/audit-excel.util';
 import { nextAuditNo } from '../shared/audit-number.util';
 import { AuditOperatorsService } from '../shared/audit-operators.service';
 import { BomAuditColumnConfigService } from './bom-audit-column-config.service';
-import { AUDIT_EDITABLE_STATUSES } from '../shared/audit.constants';
+import { AUDIT_EDITABLE_STATUSES, AUDIT_TYPE } from '../shared/audit.constants';
 
 export interface BomAuditActor {
   userId: number;
@@ -234,8 +234,8 @@ export class BomAuditService {
   }
 
   private async checkOperators(parsed: BomAuditParseResult, extraIds: number[]) {
-    const result = await this.operators.checkOperatorIds([...parsed.operatorRows.keys(), ...extraIds]);
-    const { notFound, notOperator } = result;
+    const result = await this.operators.checkOperatorIds([...parsed.operatorRows.keys(), ...extraIds], AUDIT_TYPE.BOM_COMPLETENESS);
+    const { notFound, notOperator, notGranted } = result;
 
     const rowText = (id: number) => {
       const rows = parsed.operatorRows.get(id) ?? [];
@@ -258,13 +258,19 @@ export class BomAuditService {
           rowNo: firstRow(u.id),
           errors: [`User ID ${u.id} (${u.name}) is not a Terminal Operator - role ${u.role}, must be USER (${rowText(u.id)})`],
         })),
+      ...notGranted
+        .filter((u) => fileIds.has(u.id))
+        .map((u) => ({
+          rowNo: firstRow(u.id),
+          errors: [`Operator ID ${u.id} (${u.name}) does not have access to BOM Completeness (${rowText(u.id)})`],
+        })),
     ];
 
     if (rowErrors.length) {
       rowErrors.sort((a, b) => a.rowNo - b.rowNo);
       throw new BadRequestException({
         code: 'INVALID_OPERATORS',
-        message: `${rowErrors.length} Operator ID(s) in the file are not valid. Use the ID of a Terminal Operator (role USER).`,
+        message: `${rowErrors.length} Operator ID(s) in the file are not valid. Use a Terminal Operator with access to BOM Completeness.`,
         errors: rowErrors.slice(0, BOM_AUDIT_MAX_REPORTED_ERRORS),
       });
     }
@@ -280,7 +286,7 @@ export class BomAuditService {
       throw new BadRequestException({
         code: 'INVALID_OPERATORS',
         message:
-          `Operator chosen for ${invalidChosen.length} storage bin(s) is not a Terminal Operator (role USER): ` +
+          `Operator chosen for ${invalidChosen.length} storage bin(s) does not have Terminal Operator access to BOM Completeness: ` +
           invalidChosen
             .slice(0, 10)
             .map(([bin, id]) => `${bin} -> ${id}`)
@@ -458,7 +464,7 @@ export class BomAuditService {
   }
 
   async getOperators() {
-    return this.operators.getOperators();
+    return this.operators.getOperators(AUDIT_TYPE.BOM_COMPLETENESS);
   }
 
   async findAll(query: QueryBomAuditDto) {
@@ -584,7 +590,7 @@ export class BomAuditService {
     const audit = await this.getAuditOrThrow(id);
     this.assertEditable(audit.status, 're-assigned');
 
-    const operator = await this.operators.getOperatorOrThrow(operatorId);
+    const operator = await this.operators.getOperatorOrThrow(operatorId, AUDIT_TYPE.BOM_COMPLETENESS);
     if (operator.id === audit.operatorId) {
       return {
         message: `BOM audit is already assigned to ${operator.name}.`,

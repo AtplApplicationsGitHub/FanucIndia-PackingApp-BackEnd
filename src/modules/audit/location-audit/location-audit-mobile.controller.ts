@@ -1,3 +1,5 @@
+import { RequireAuditModule } from '../shared/audit-module-access.guard';
+import { AUDIT_TYPE } from '../shared/audit.constants';
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
 import { IsArray, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
@@ -31,6 +33,7 @@ class SubmitLocationBinDto {
   description: 'Device and server identifier. Required for downloads and for uploading work from claimed bins.',
 })
 @Roles('USER')
+@RequireAuditModule(AUDIT_TYPE.LOCATION_AUDIT)
 @Controller('location-audit/mobile')
 export class LocationAuditMobileController {
   constructor(private readonly mobile: LocationAuditMobileService) {}

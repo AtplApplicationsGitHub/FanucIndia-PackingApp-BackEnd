@@ -100,6 +100,26 @@ export class CreateUserDto {
   @IsOptional()
   @IsBoolean()
   accessManualFgLocation?: boolean;
+
+  @ApiProperty({ description: 'Access to BOM Completeness in the Audit app', required: false })
+  @IsOptional()
+  @IsBoolean()
+  accessBomCompletenessAudit?: boolean;
+
+  @ApiProperty({ description: 'Access to Cycle Count in the Audit app', required: false })
+  @IsOptional()
+  @IsBoolean()
+  accessCycleCountAudit?: boolean;
+
+  @ApiProperty({ description: 'Access to Location Audit in the Audit app', required: false })
+  @IsOptional()
+  @IsBoolean()
+  accessLocationAudit?: boolean;
+
+  @ApiProperty({ description: 'Access to Free Stock / 4th Axis in the Audit app', required: false })
+  @IsOptional()
+  @IsBoolean()
+  accessFreeStockAudit?: boolean;
 }
 
 export class UpdateUserDto extends PartialType(CreateUserDto) {

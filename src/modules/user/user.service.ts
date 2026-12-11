@@ -9,6 +9,7 @@ import * as bcrypt from 'bcryptjs';
 import { Prisma } from '@prisma/client';
 import { ResetPasswordDto } from './dto/user.dto';
 import { Workbook } from 'exceljs';
+import { auditModuleAccessSelect } from '../audit/shared/audit-module-access';
 
 @Injectable()
 export class UserService {
@@ -47,6 +48,10 @@ export class UserService {
         accessErpBarcode: dto.accessErpBarcode || false,
         accessAttachment: dto.accessAttachment || false,
         accessManualFgLocation: dto.accessManualFgLocation || false,
+        accessBomCompletenessAudit: dto.role === 'USER' && (dto.accessBomCompletenessAudit ?? false),
+        accessCycleCountAudit: dto.role === 'USER' && (dto.accessCycleCountAudit ?? false),
+        accessLocationAudit: dto.role === 'USER' && (dto.accessLocationAudit ?? false),
+        accessFreeStockAudit: dto.role === 'USER' && (dto.accessFreeStockAudit ?? false),
       },
       select: {
         id: true,
@@ -66,6 +71,7 @@ export class UserService {
         accessErpBarcode: true,
         accessAttachment: true,
         accessManualFgLocation: true,
+        ...auditModuleAccessSelect,
         salesZoneId: true,
         salesZone: {
           select: {
@@ -120,6 +126,7 @@ export class UserService {
         accessErpBarcode: true,
         accessAttachment: true,
         accessManualFgLocation: true,
+        ...auditModuleAccessSelect,
         salesZoneId: true,
         salesZone: {
           select: {
@@ -176,6 +183,10 @@ export class UserService {
       accessErpBarcode: dto.accessErpBarcode,
       accessAttachment: dto.accessAttachment,
       accessManualFgLocation: dto.accessManualFgLocation,
+      accessBomCompletenessAudit: (dto.role ?? user.role) === 'USER' ? dto.accessBomCompletenessAudit ?? undefined : false,
+      accessCycleCountAudit: (dto.role ?? user.role) === 'USER' ? dto.accessCycleCountAudit ?? undefined : false,
+      accessLocationAudit: (dto.role ?? user.role) === 'USER' ? dto.accessLocationAudit ?? undefined : false,
+      accessFreeStockAudit: (dto.role ?? user.role) === 'USER' ? dto.accessFreeStockAudit ?? undefined : false,
     };
 
     Object.keys(updateData).forEach(
@@ -231,6 +242,7 @@ export class UserService {
         accessErpBarcode: true,
         accessAttachment: true,
         accessManualFgLocation: true,
+        ...auditModuleAccessSelect,
         salesZoneId: true,
         salesZone: {
           select: {
@@ -322,6 +334,7 @@ export class UserService {
         accessErpBarcode: true,
         accessAttachment: true,
         accessManualFgLocation: true,
+        ...auditModuleAccessSelect,
       },
     });
 

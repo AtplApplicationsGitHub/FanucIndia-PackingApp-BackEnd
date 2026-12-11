@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { nextAuditNo } from '../shared/audit-number.util';
 import { AuditOperatorsService } from '../shared/audit-operators.service';
-import { AUDIT_NO_REGISTRY, AUDIT_STATUS, AUDIT_STATUS_VALUES, AuditStatus } from '../shared/audit.constants';
+import { AUDIT_NO_REGISTRY, AUDIT_STATUS, AUDIT_STATUS_VALUES, AUDIT_TYPE, AuditStatus } from '../shared/audit.constants';
 import { CreateLocationAuditDto, PreviewLocationAuditDto } from './location-audit.dto';
 import { isOperatorId, LocationAuditUploadRow, readLocationAuditUpload } from './location-audit.excel';
 
@@ -154,7 +154,8 @@ export class LocationAuditService {
     }
 
     const ids = rows.flatMap((row) => row.operatorId === null ? [] : [row.operatorId]);
-    const { valid } = await this.operators.checkOperatorIds([...ids, ...overrides.values()], db);
+    const { valid, notGranted } = await this.operators.checkOperatorIds([...ids, ...overrides.values()], AUDIT_TYPE.LOCATION_AUDIT, db);
+    const denied = new Set(notGranted.map((operator) => operator.id));
     const errors = rows.filter((row) => row.errors.length).map(({ rowNumber, storageBin, errors }) => ({
       rowNumber,
       storageBin,
@@ -176,7 +177,9 @@ export class LocationAuditService {
       } else if (operatorId === null) {
         issues.push('Assign an operator to this bin.');
       } else if (!operator) {
-        issues.push(`Operator ID ${operatorId} is not a valid Terminal Operator.`);
+        issues.push(denied.has(operatorId)
+          ? `Operator ID ${operatorId} does not have access to Location Audit.`
+          : `Operator ID ${operatorId} is not a valid Terminal Operator.`);
       }
 
       return {
