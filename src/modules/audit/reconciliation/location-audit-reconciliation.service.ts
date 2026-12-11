@@ -18,6 +18,14 @@ const RECONCILIATION_INCLUDE = {
 type Audit = Prisma.LocationAuditGetPayload<{ include: typeof RECONCILIATION_INCLUDE }>;
 type ReviewInput = Pick<LocationReview, 'decision' | 'sapAction' | 'remarks'>;
 type Line = ReturnType<typeof locationEvidence>[number] & { id: number };
+type UnknownBinRackSummary = {
+  masterBarcode: string;
+  extra: number;
+  ambiguous: number;
+  totalReads: number;
+  openVariances: number;
+  resolvedVariances: number;
+};
 
 const REPORT_CATEGORY_STYLES: Record<Line['issueType'], { label: string; fill: string; font: string }> = {
   VALID: { label: 'Found', fill: 'FFC6EFCE', font: 'FF006100' },
@@ -64,8 +72,31 @@ export class LocationAuditReconciliationService {
   }
 
   private summarize(audit: Audit, byBin: Map<number, Line[]>) {
+    const unknownByRack = new Map<string, UnknownBinRackSummary>();
     const locations = audit.bins.map((bin, index) => {
-      const lines = byBin.get(bin.id) ?? [];
+      const lines: Line[] = [];
+      for (const line of byBin.get(bin.id) ?? []) {
+        if (!line.rackOnly) {
+          lines.push(line);
+          continue;
+        }
+
+        // Rack submissions store unmatched scans in one bin record, without identifying a bin.
+        const key = line.masterBarcode.toUpperCase();
+        let rack = unknownByRack.get(key);
+        if (!rack) {
+          rack = {
+            masterBarcode: line.masterBarcode,
+            extra: 0, ambiguous: 0, totalReads: 0, openVariances: 0, resolvedVariances: 0,
+          };
+          unknownByRack.set(key, rack);
+        }
+        if (line.issueType === 'EXTRA') rack.extra++;
+        if (line.issueType === 'AMBIGUOUS') rack.ambiguous++;
+        rack.totalReads++;
+        if (line.status === 'OPEN') rack.openVariances++;
+        if (line.status === 'RESOLVED') rack.resolvedVariances++;
+      }
       const count = (type: Line['issueType']) => lines.filter((line) => line.issueType === type).length;
       const valid = count('VALID');
       const totalVariances = lines.length - valid;
@@ -83,7 +114,6 @@ export class LocationAuditReconciliationService {
         unexpected: count('EXTRA'),
         duplicate: count('DUPLICATE'),
         ambiguous: count('AMBIGUOUS'),
-        rackOnlyReads: lines.filter((line) => line.rackOnly).length,
         mismatch: 0,
         totalVariances,
         resolvedVariances,
@@ -95,8 +125,12 @@ export class LocationAuditReconciliationService {
     const sum = (key: 'expectedMaterials' | 'scanned' | 'valid' | 'totalVariances' | 'resolvedVariances') =>
       uploaded.reduce((total, bin) => total + bin[key], 0);
     const matched = sum('valid');
-    const totalVariances = sum('totalVariances');
-    const resolvedVariances = sum('resolvedVariances');
+    const unknownBinReadsByRack = [...unknownByRack.values()]
+      .sort((a, b) => a.masterBarcode.localeCompare(b.masterBarcode));
+    const unknownReads = unknownBinReadsByRack.reduce((count, rack) => count + rack.totalReads, 0);
+    const unknownResolved = unknownBinReadsByRack.reduce((count, rack) => count + rack.resolvedVariances, 0);
+    const totalVariances = sum('totalVariances') + unknownReads;
+    const resolvedVariances = sum('resolvedVariances') + unknownResolved;
     const openVariances = totalVariances - resolvedVariances;
     const canReview = audit.status === AUDIT_STATUS.RECONCILIATION_PENDING &&
       uploaded.length > 0 && uploaded.length === locations.length;
@@ -120,11 +154,11 @@ export class LocationAuditReconciliationService {
       fileName: audit.fileName, createdAt: audit.createdAt, submittedAt,
       totalLocations: locations.length, uploadedLocations: uploaded.length,
       auditExpectedComponents: locations.reduce((total, bin) => total + bin.expectedMaterials, 0),
-      expectedComponents: sum('expectedMaterials'), scannedComponents: sum('scanned'),
+      expectedComponents: sum('expectedMaterials'), scannedComponents: sum('scanned') + unknownReads,
       matchedComponents: matched,
       accuracy: matched + totalVariances > 0 ? 100 * matched / (matched + totalVariances) : null,
       qtyAccuracy: null,
-      totalVariances, openVariances, resolvedVariances, locations,
+      totalVariances, openVariances, resolvedVariances, locations, unknownBinReadsByRack,
       closedAt: audit.closedAt, closedByName: audit.closedByName,
     };
   }
@@ -324,15 +358,30 @@ export class LocationAuditReconciliationService {
     sectionTitle(++rowNumber, 'Location-wise Summary', 12);
     writeRow(++rowNumber, [
       'Seq', 'Storage Bin', 'Master Barcode', 'Expected Orders', 'Found', 'Missing',
-      'Extra', 'Duplicate', 'Ambiguous', 'Unknown Bin Reads', 'Open', 'Resolved', 'Uploaded On (IST)',
+      'Extra', 'Duplicate', 'Ambiguous', 'Open', 'Resolved', 'Uploaded On (IST)',
     ], 1, true);
     for (const bin of summary.locations) {
       const row = writeRow(++rowNumber, [
         bin.sequenceNo, bin.storageBin, bin.masterBarcode, bin.expectedMaterials, bin.valid, bin.missing,
-        bin.unexpected, bin.duplicate, bin.ambiguous, bin.rackOnlyReads, bin.openVariances,
+        bin.unexpected, bin.duplicate, bin.ambiguous, bin.openVariances,
         bin.resolvedVariances, formatReportTime(bin.uploadedAt),
       ]);
       row.getCell(3).numFmt = '@';
+    }
+
+    if (summary.unknownBinReadsByRack.length > 0) {
+      rowNumber += 2;
+      sectionTitle(rowNumber, 'Unknown Bin Reads by Master Barcode', 12);
+      writeRow(++rowNumber, [
+        'Master Barcode', 'Extra', 'Ambiguous', 'Total Reads', 'Open', 'Resolved',
+      ], 3, true);
+      for (const rack of summary.unknownBinReadsByRack) {
+        const row = writeRow(++rowNumber, [
+          rack.masterBarcode, rack.extra, rack.ambiguous, rack.totalReads,
+          rack.openVariances, rack.resolvedVariances,
+        ], 3);
+        row.getCell(3).numFmt = '@';
+      }
     }
 
     rowNumber += 2;
