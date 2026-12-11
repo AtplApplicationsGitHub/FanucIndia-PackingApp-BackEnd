@@ -40,6 +40,7 @@ import {
   FreeStockSoDto,
   FreeStockSoDetailDto,
   TransferFreeStockDto,
+  FreeStockRecipientQueryDto,
 } from './free-stock.dto';
 import { FreeStockPreviewActivityService } from './free-stock-preview-activity.service';
 import { FreeStockService } from './free-stock.service';
@@ -164,9 +165,18 @@ export class FreeStockController {
 
   @Get('stocks/:id')
   @ApiOperation({ summary: 'One current or historical stock occurrence' })
-  detail(@Param('id', ParseIntPipe) id: number, @Req() req: AuthRequest, @Query('reservationId') reservationId?: string) {
-    const selected = reservationId === undefined ? undefined : Number(reservationId);
-    if (selected !== undefined && (!Number.isSafeInteger(selected) || selected < 1)) throw new BadRequestException('Invalid reservation ID.');
+  detail(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: AuthRequest,
+    @Query('reservationId') reservationId?: string,
+  ) {
+    const selected =
+      reservationId === undefined ? undefined : Number(reservationId);
+    if (
+      selected !== undefined &&
+      (!Number.isSafeInteger(selected) || selected < 1)
+    )
+      throw new BadRequestException('Invalid reservation ID.');
     return this.service.detail(id, Number(req.user.userId), selected);
   }
 
@@ -329,15 +339,25 @@ export class FreeStockController {
 
   @Get('reservations/recipients')
   @Roles('ADMIN')
-  recipients(@Req() req: AuthRequest) {
-    return this.service.reservationRecipients(Number(req.user.userId));
+  recipients(
+    @Query() query: FreeStockRecipientQueryDto,
+    @Req() req: AuthRequest,
+  ) {
+    return this.service.reservationRecipients(
+      Number(req.user.userId),
+      query.search,
+    );
   }
 
   @Post('reservations/transfer')
   @HttpCode(HttpStatus.OK)
   @Roles('ADMIN')
   transfer(@Body() dto: TransferFreeStockDto, @Req() req: AuthRequest) {
-    return this.service.transfer(dto.reservationIds, dto.recipientId, Number(req.user.userId));
+    return this.service.transfer(
+      dto.reservationIds,
+      dto.recipientId,
+      Number(req.user.userId),
+    );
   }
 
   @Post('reservations/selected/preview')
@@ -375,7 +395,12 @@ export class FreeStockController {
   @Roles('ADMIN', 'SALES')
   @UseInterceptors(FreeStockUploadInterceptor)
   @ApiConsumes('multipart/form-data')
-  @ApiBody({ schema: { ...FILE_BODY, properties: { ...FILE_BODY.properties, ownerId: { type: 'integer' } } } })
+  @ApiBody({
+    schema: {
+      ...FILE_BODY,
+      properties: { ...FILE_BODY.properties, ownerId: { type: 'integer' } },
+    },
+  })
   @ApiOperation({
     summary:
       'Preview automatic material-only allocations, including partial and unavailable rows; saves nothing',
@@ -402,7 +427,11 @@ export class FreeStockController {
     schema: {
       ...FILE_BODY,
       required: ['file', 'previewToken'],
-      properties: { ...FILE_BODY.properties, previewToken: { type: 'string' }, ownerId: { type: 'integer' } },
+      properties: {
+        ...FILE_BODY.properties,
+        previewToken: { type: 'string' },
+        ownerId: { type: 'integer' },
+      },
     },
   })
   @ApiOperation({

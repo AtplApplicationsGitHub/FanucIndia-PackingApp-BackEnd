@@ -89,26 +89,76 @@ export class FreeStockService {
     );
   }
 
-  async reservationRecipients(userId: number) {
+  async reservationRecipients(userId: number, search?: string) {
     await this.actor(userId, ['ADMIN']);
+
+    const term = search?.trim();
+
+    if (search !== undefined && (!term || term.length < 3)) {
+      return { data: [] };
+    }
+
     const users = await this.prisma.user.findMany({
       where: {
         id: { not: userId },
+
         OR: [{ role: 'ADMIN' }, { role: 'SALES', salesZoneId: { not: null } }],
+
+        ...(term
+          ? {
+              AND: [
+                {
+                  OR: [
+                    {
+                      name: {
+                        contains: term,
+                        mode: 'insensitive' as const,
+                      },
+                    },
+                    {
+                      email: {
+                        contains: term,
+                        mode: 'insensitive' as const,
+                      },
+                    },
+                  ],
+                },
+              ],
+            }
+          : {}),
       },
-      select: { id: true, name: true, email: true, role: true, salesZone: { select: { name: true } } },
+
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        salesZone: {
+          select: { name: true },
+        },
+      },
+
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
+
+      ...(term ? { take: 20 } : {}),
     });
+
     return { data: users };
   }
 
-  private async reservationOwner(actor: Actor, ownerId?: number): Promise<Actor> {
+  private async reservationOwner(
+    actor: Actor,
+    ownerId?: number,
+  ): Promise<Actor> {
     if (ownerId != null && ownerId !== actor.id && actor.role !== 'ADMIN') {
-      throw new ForbiddenException('Only an Admin can reserve for another user.');
+      throw new ForbiddenException(
+        'Only an Admin can reserve for another user.',
+      );
     }
-    const owner = ownerId == null || ownerId === actor.id
-      ? actor
-      : await this.actor(ownerId, ['SALES']);
+    const owner =
+      ownerId == null || ownerId === actor.id
+        ? actor
+        : await this.actor(ownerId, ['SALES']);
     this.requireSalesZone(owner);
     return owner;
   }
@@ -396,98 +446,228 @@ export class FreeStockService {
   async list(query: FreeStockQueryDto, userId: number) {
     const actor = await this.actor(userId);
     const search = query.search?.trim();
-    const contains = search ? { contains: search, mode: 'insensitive' as const } : undefined;
-    const stockSearch: Prisma.FreeStockItemWhereInput[] = contains ? [
-      { materialCode: contains }, { batch: contains }, { storageBin: contains },
-      { plant: contains }, { storageLocation: contains }, { certificateNo: contains },
-    ] : [];
-    const reservationSearch: Prisma.FreeStockReservationWhereInput[] = contains ? [
-      { reservedByName: contains }, { reservedZoneName: contains }, { soNumber: contains },
-    ] : [];
+    const contains = search
+      ? { contains: search, mode: 'insensitive' as const }
+      : undefined;
+    const stockSearch: Prisma.FreeStockItemWhereInput[] = contains
+      ? [
+          { materialCode: contains },
+          { batch: contains },
+          { storageBin: contains },
+          { plant: contains },
+          { storageLocation: contains },
+          { certificateNo: contains },
+        ]
+      : [];
+    const reservationSearch: Prisma.FreeStockReservationWhereInput[] = contains
+      ? [
+          { reservedByName: contains },
+          { reservedZoneName: contains },
+          { soNumber: contains },
+        ]
+      : [];
     const scope: Prisma.FreeStockReservationWhereInput = { releasedAt: null };
     if (query.zoneId !== undefined) scope.reservedZoneId = query.zoneId;
     if (query.reservedDays && query.reservedDays !== 'ALL') {
       const today = this.istDay(new Date());
-      const start = (daysAgo: number) => new Date(today - daysAgo * 86400000 - 19800000);
-      scope.reservedAt = query.reservedDays === '0_30'
-        ? { gte: start(30), lt: start(-1) }
-        : query.reservedDays === '31_90'
-          ? { gte: start(90), lt: start(30) } : { lt: start(90) };
+      const start = (daysAgo: number) =>
+        new Date(today - daysAgo * 86400000 - 19800000);
+      scope.reservedAt =
+        query.reservedDays === '0_30'
+          ? { gte: start(30), lt: start(-1) }
+          : query.reservedDays === '31_90'
+            ? { gte: start(90), lt: start(30) }
+            : { lt: start(90) };
     }
-    const scoped = query.zoneId !== undefined || Boolean(query.reservedDays && query.reservedDays !== 'ALL');
+    const scoped =
+      query.zoneId !== undefined ||
+      Boolean(query.reservedDays && query.reservedDays !== 'ALL');
     const base: Prisma.FreeStockItemWhereInput = {
       ...(scoped ? { reservations: { some: scope } } : {}),
-      ...(contains ? { OR: [...stockSearch, { reservations: { some: { ...scope, OR: reservationSearch } } }] } : {}),
+      ...(contains
+        ? {
+            OR: [
+              ...stockSearch,
+              { reservations: { some: { ...scope, OR: reservationSearch } } },
+            ],
+          }
+        : {}),
     };
     const reservationWhere: Prisma.FreeStockReservationWhereInput = {
-      ...scope, closedAt: null,
+      ...scope,
+      closedAt: null,
       stockItem: { is: { status: 'RESERVED' } },
-      ...(contains ? { OR: [...reservationSearch, { stockItem: { is: { OR: stockSearch } } }] } : {}),
+      ...(contains
+        ? {
+            OR: [
+              ...reservationSearch,
+              { stockItem: { is: { OR: stockSearch } } },
+            ],
+          }
+        : {}),
     };
     const groupBySo = query.status === 'RESERVED' || query.mine === true;
-    return this.prisma.$transaction(async (tx) => {
-      // Read a narrow stock projection once; calculate availability before pagination.
-      // Include every active reservation, not only those matching the user filters.
-      const physical = await tx.freeStockItem.findMany({
-        where: base, orderBy: { id: 'asc' },
-        select: { id: true, status: true, stockQty: true, reservations: {
-          where: { releasedAt: null, closedAt: null }, select: { reservedQty: true },
-        } },
-      });
-      const zero = () => new Prisma.Decimal(0);
-      const available = (item: typeof physical[number]) => item.status === 'CLOSED' ? zero() :
-        Prisma.Decimal.max(0, item.stockQty.minus(item.reservations.reduce((sum, r) => sum.plus(r.reservedQty), zero())));
-      const open = physical.filter((item) => available(item).greaterThan(0));
-      const closed = physical.filter((item) => item.status === 'CLOSED');
-      const summarize = (items: typeof physical, qty: (item: typeof physical[number]) => Prisma.Decimal) => ({
-        count: items.length, stockQty: items.reduce((sum, item) => sum.plus(qty(item)), zero()).toFixed(),
-      });
-      const reserved = await tx.freeStockReservation.aggregate({ where: reservationWhere, _count: { _all: true }, _sum: { reservedQty: true } });
-      const mine = await tx.freeStockReservation.aggregate({
-        where: { ...reservationWhere, reservedById: actor.id }, _count: { _all: true }, _sum: { reservedQty: true },
-      });
-      const statusSummary = {
-        ALL: summarize(physical, (item) => item.stockQty),
-        OPEN: summarize(open, available),
-        RESERVED: { count: reserved._count._all, stockQty: (reserved._sum.reservedQty ?? zero()).toFixed() },
-        CLOSED: summarize(closed, (item) => item.stockQty),
-      };
-      const skip = (query.page - 1) * query.limit;
-      let total: number;
-      let data: ReturnType<FreeStockService['display']>[] | { soNumber: string | null; rowCount: number; stockQty: string; reservedQty: string; items: ReturnType<FreeStockService['display']>[] }[];
-      if (groupBySo) {
-        const where = { ...reservationWhere, ...(query.mine ? { reservedById: actor.id } : {}) };
-        total = await tx.freeStockReservation.count({ where });
-        const page = await tx.freeStockReservation.findMany({ where,
-          orderBy: [{ soNumber: 'asc' }, { id: 'asc' }], skip, take: query.limit,
-          include: { stockItem: { include: ACTIVE_STOCK_INCLUDE } },
+    return this.prisma.$transaction(
+      async (tx) => {
+        // Read a narrow stock projection once; calculate availability before pagination.
+        // Include every active reservation, not only those matching the user filters.
+        const physical = await tx.freeStockItem.findMany({
+          where: base,
+          orderBy: { id: 'asc' },
+          select: {
+            id: true,
+            status: true,
+            stockQty: true,
+            reservations: {
+              where: { releasedAt: null, closedAt: null },
+              select: { reservedQty: true },
+            },
+          },
         });
-        const groups = new Map<string | null, typeof page>();
-        for (const row of page) {
-          const group = groups.get(row.soNumber) ?? [];
-          group.push(row); groups.set(row.soNumber, group);
+        const zero = () => new Prisma.Decimal(0);
+        const available = (item: (typeof physical)[number]) =>
+          item.status === 'CLOSED'
+            ? zero()
+            : Prisma.Decimal.max(
+                0,
+                item.stockQty.minus(
+                  item.reservations.reduce(
+                    (sum, r) => sum.plus(r.reservedQty),
+                    zero(),
+                  ),
+                ),
+              );
+        const open = physical.filter((item) => available(item).greaterThan(0));
+        const closed = physical.filter((item) => item.status === 'CLOSED');
+        const summarize = (
+          items: typeof physical,
+          qty: (item: (typeof physical)[number]) => Prisma.Decimal,
+        ) => ({
+          count: items.length,
+          stockQty: items
+            .reduce((sum, item) => sum.plus(qty(item)), zero())
+            .toFixed(),
+        });
+        const reserved = await tx.freeStockReservation.aggregate({
+          where: reservationWhere,
+          _count: { _all: true },
+          _sum: { reservedQty: true },
+        });
+        const mine = await tx.freeStockReservation.aggregate({
+          where: { ...reservationWhere, reservedById: actor.id },
+          _count: { _all: true },
+          _sum: { reservedQty: true },
+        });
+        const statusSummary = {
+          ALL: summarize(physical, (item) => item.stockQty),
+          OPEN: summarize(open, available),
+          RESERVED: {
+            count: reserved._count._all,
+            stockQty: (reserved._sum.reservedQty ?? zero()).toFixed(),
+          },
+          CLOSED: summarize(closed, (item) => item.stockQty),
+        };
+        const skip = (query.page - 1) * query.limit;
+        let total: number;
+        let data:
+          | ReturnType<FreeStockService['display']>[]
+          | {
+              soNumber: string | null;
+              rowCount: number;
+              stockQty: string;
+              reservedQty: string;
+              items: ReturnType<FreeStockService['display']>[];
+            }[];
+        if (groupBySo) {
+          const where = {
+            ...reservationWhere,
+            ...(query.mine ? { reservedById: actor.id } : {}),
+          };
+          total = await tx.freeStockReservation.count({ where });
+          const page = await tx.freeStockReservation.findMany({
+            where,
+            orderBy: [{ soNumber: 'asc' }, { id: 'asc' }],
+            skip,
+            take: query.limit,
+            include: { stockItem: { include: ACTIVE_STOCK_INCLUDE } },
+          });
+          const groups = new Map<string | null, typeof page>();
+          for (const row of page) {
+            const group = groups.get(row.soNumber) ?? [];
+            group.push(row);
+            groups.set(row.soNumber, group);
+          }
+          data = [...groups].map(([soNumber, rows]) => ({
+            soNumber,
+            rowCount: rows.length,
+            stockQty: [
+              ...new Map(
+                rows.map((r) => [r.stockItemId, r.stockItem.stockQty]),
+              ).values(),
+            ]
+              .reduce((sum, qty) => sum.plus(qty), zero())
+              .toFixed(),
+            reservedQty: rows
+              .reduce((sum, r) => sum.plus(r.reservedQty), zero())
+              .toFixed(),
+            items: rows.map((r) => this.display(r.stockItem, actor, r)),
+          }));
+        } else {
+          const matched =
+            query.status === 'OPEN'
+              ? open
+              : query.status === 'CLOSED'
+                ? closed
+                : physical;
+          total = matched.length;
+          const ids = matched
+            .slice(skip, skip + query.limit)
+            .map((item) => item.id);
+          const rows = await tx.freeStockItem.findMany({
+            where: { id: { in: ids } },
+            include: STOCK_INCLUDE,
+            orderBy: { id: 'asc' },
+          });
+          data = rows.map((row) =>
+            this.display(
+              row,
+              actor,
+              query.status === 'OPEN' ? null : undefined,
+            ),
+          );
         }
-        data = [...groups].map(([soNumber, rows]) => ({
-          soNumber, rowCount: rows.length,
-          stockQty: [...new Map(rows.map((r) => [r.stockItemId, r.stockItem.stockQty])).values()].reduce((sum, qty) => sum.plus(qty), zero()).toFixed(),
-          reservedQty: rows.reduce((sum, r) => sum.plus(r.reservedQty), zero()).toFixed(),
-          items: rows.map((r) => this.display(r.stockItem, actor, r)),
-        }));
-      } else {
-        const matched = query.status === 'OPEN' ? open : query.status === 'CLOSED' ? closed : physical;
-        total = matched.length;
-        const ids = matched.slice(skip, skip + query.limit).map((item) => item.id);
-        const rows = await tx.freeStockItem.findMany({ where: { id: { in: ids } }, include: STOCK_INCLUDE, orderBy: { id: 'asc' } });
-        data = rows.map((row) => this.display(row, actor, query.status === 'OPEN' ? null : undefined));
-      }
-      const zones = await tx.salesZone.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } });
-      return { data, groupedBy: groupBySo ? 'SO_NUMBER' : null, paginationUnit: 'STOCK_ROW',
-        statusCounts: { OPEN: statusSummary.OPEN.count, RESERVED: statusSummary.RESERVED.count, CLOSED: statusSummary.CLOSED.count },
-        statusSummary, filterOptions: { zones },
-        myReservations: { count: mine._count._all, stockQty: (mine._sum.reservedQty ?? zero()).toFixed() },
-        pagination: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) },
-      };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 30000 });
+        const zones = await tx.salesZone.findMany({
+          select: { id: true, name: true },
+          orderBy: { name: 'asc' },
+        });
+        return {
+          data,
+          groupedBy: groupBySo ? 'SO_NUMBER' : null,
+          paginationUnit: 'STOCK_ROW',
+          statusCounts: {
+            OPEN: statusSummary.OPEN.count,
+            RESERVED: statusSummary.RESERVED.count,
+            CLOSED: statusSummary.CLOSED.count,
+          },
+          statusSummary,
+          filterOptions: { zones },
+          myReservations: {
+            count: mine._count._all,
+            stockQty: (mine._sum.reservedQty ?? zero()).toFixed(),
+          },
+          pagination: {
+            page: query.page,
+            limit: query.limit,
+            total,
+            totalPages: Math.ceil(total / query.limit),
+          },
+        };
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        timeout: 30000,
+      },
+    );
   }
 
   async distinctSo(query: FreeStockQueryDto, userId: number) {
@@ -665,18 +845,25 @@ export class FreeStockService {
     }
 
     const where: Prisma.FreeStockReservationWhereInput = {
-      soNumber: so, releasedAt: null, closedAt: null,
+      soNumber: so,
+      releasedAt: null,
+      closedAt: null,
       stockItem: { is: { status: 'RESERVED' } },
       ...(actor.role === 'SALES' ? { reservedById: actor.id } : {}),
     };
-    const [items, total] = await this.prisma.$transaction([
-      this.prisma.freeStockReservation.findMany({ where,
-        include: { stockItem: { include: ACTIVE_STOCK_INCLUDE } },
-        orderBy: [{ stockItemId: 'asc' }, { id: 'asc' }],
-        skip: (query.page - 1) * query.limit, take: query.limit,
-      }),
-      this.prisma.freeStockReservation.count({ where }),
-    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const [items, total] = await this.prisma.$transaction(
+      [
+        this.prisma.freeStockReservation.findMany({
+          where,
+          include: { stockItem: { include: ACTIVE_STOCK_INCLUDE } },
+          orderBy: [{ stockItemId: 'asc' }, { id: 'asc' }],
+          skip: (query.page - 1) * query.limit,
+          take: query.limit,
+        }),
+        this.prisma.freeStockReservation.count({ where }),
+      ],
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
 
     return {
       data: items.map((item) => this.display(item.stockItem, actor, item)),
@@ -786,8 +973,12 @@ export class FreeStockService {
         include: STOCK_INCLUDE,
       }));
     if (!item) throw new NotFoundException('Stock item not found.');
-    const selected = reservationId === undefined ? undefined : item.reservations.find((r) => r.id === reservationId);
-    if (reservationId !== undefined && !selected) throw new NotFoundException('Reservation not found for this stock item.');
+    const selected =
+      reservationId === undefined
+        ? undefined
+        : item.reservations.find((r) => r.id === reservationId);
+    if (reservationId !== undefined && !selected)
+      throw new NotFoundException('Reservation not found for this stock item.');
     const today = this.istDay(new Date());
     return {
       data: this.display(item, actor, selected),
@@ -811,16 +1002,44 @@ export class FreeStockService {
     };
   }
 
-  private display(item: StockRecord, actor: Actor, selected?: StockRecord['reservations'][number] | null) {
+  private display(
+    item: StockRecord,
+    actor: Actor,
+    selected?: StockRecord['reservations'][number] | null,
+  ) {
     const { reservations, ...stock } = item;
     const active = reservations.filter((r) => !r.releasedAt && !r.closedAt);
-    const totalReserved = active.reduce((sum, r) => sum.plus(r.reservedQty), new Prisma.Decimal(0));
-    const unreserved = item.status === 'CLOSED' ? new Prisma.Decimal(0) : Prisma.Decimal.max(0, item.stockQty.minus(totalReserved));
+    const totalReserved = active.reduce(
+      (sum, r) => sum.plus(r.reservedQty),
+      new Prisma.Decimal(0),
+    );
+    const unreserved =
+      item.status === 'CLOSED'
+        ? new Prisma.Decimal(0)
+        : Prisma.Decimal.max(0, item.stockQty.minus(totalReserved));
     // Never choose an arbitrary owner for a shared live batch. CLOSED retains legacy display.
-    const reservation = selected !== undefined ? selected : item.status === 'CLOSED' ? (reservations[0] ?? null) : active.length === 1 ? active[0] : null;
+    const reservation =
+      selected !== undefined
+        ? selected
+        : item.status === 'CLOSED'
+          ? (reservations[0] ?? null)
+          : active.length === 1
+            ? active[0]
+            : null;
     const today = this.istDay(new Date());
-    const canViewShortage = actor.role === 'ADMIN' || active.some((r) => r.reservedById === actor.id) || reservation?.reservedById === actor.id;
-    const shortage = canViewShortage ? Prisma.Decimal.max(0, (item.status === 'CLOSED' ? reservation?.reservedQty ?? new Prisma.Decimal(0) : totalReserved).minus(item.stockQty)) : null;
+    const canViewShortage =
+      actor.role === 'ADMIN' ||
+      active.some((r) => r.reservedById === actor.id) ||
+      reservation?.reservedById === actor.id;
+    const shortage = canViewShortage
+      ? Prisma.Decimal.max(
+          0,
+          (item.status === 'CLOSED'
+            ? (reservation?.reservedQty ?? new Prisma.Decimal(0))
+            : totalReserved
+          ).minus(item.stockQty),
+        )
+      : null;
     return {
       ...stock,
       availableQty: item.availableQty?.toFixed() ?? null,
@@ -858,13 +1077,16 @@ export class FreeStockService {
         unreserved.greaterThan(0),
       canRelease:
         item.status === 'RESERVED' &&
-        Boolean(reservation && !reservation.releasedAt && !reservation.closedAt) &&
+        Boolean(
+          reservation && !reservation.releasedAt && !reservation.closedAt,
+        ) &&
         (actor.role === 'ADMIN' || reservation?.reservedById === actor.id),
       canTransfer:
         actor.role === 'ADMIN' &&
         item.status === 'RESERVED' &&
         reservation?.reservedById === actor.id &&
-        !reservation.releasedAt && !reservation.closedAt,
+        !reservation.releasedAt &&
+        !reservation.closedAt,
     };
   }
 
@@ -1042,7 +1264,12 @@ export class FreeStockService {
     const actor = await this.actor(userId);
     const owner = await this.reservationOwner(actor, ownerId);
     const lines = await this.readReservations(path);
-    return this.previewAllocations(actor.id, lines, { sourceFileName }, owner.id);
+    return this.previewAllocations(
+      actor.id,
+      lines,
+      { sourceFileName },
+      owner.id,
+    );
   }
 
   async previewSelectedReservation(dto: ReserveFreeStockDto, userId: number) {
@@ -1090,7 +1317,11 @@ export class FreeStockService {
     const actor = await this.actor(userId);
     const owner = await this.reservationOwner(actor, dto.ownerId);
     const lines = normalizeReservationLines(dto.lines);
-    const approved = this.approvedBulkFingerprint(dto.previewToken, actor.id, owner.id);
+    const approved = this.approvedBulkFingerprint(
+      dto.previewToken,
+      actor.id,
+      owner.id,
+    );
     return this.confirmAllocation(actor, lines, approved, null, owner);
   }
 
@@ -1155,7 +1386,11 @@ export class FreeStockService {
     return `${payload}.${signature}`;
   }
 
-  private approvedBulkFingerprint(token: string, actorId: number, ownerId: number): string {
+  private approvedBulkFingerprint(
+    token: string,
+    actorId: number,
+    ownerId: number,
+  ): string {
     const invalid = () =>
       new ConflictException({
         code: 'FREE_STOCK_BULK_PREVIEW_EXPIRED',
@@ -1198,9 +1433,19 @@ export class FreeStockService {
   ) {
     const actor = await this.actor(userId);
     const owner = await this.reservationOwner(actor, ownerId);
-    const approved = this.approvedBulkFingerprint(previewToken, actor.id, owner.id);
+    const approved = this.approvedBulkFingerprint(
+      previewToken,
+      actor.id,
+      owner.id,
+    );
     const lines = await this.readReservations(path);
-    return this.confirmAllocation(actor, lines, approved, sourceFileName, owner);
+    return this.confirmAllocation(
+      actor,
+      lines,
+      approved,
+      sourceFileName,
+      owner,
+    );
   }
 
   /** Both Excel and selected-row confirmations share the same atomic allocator. */
@@ -1297,7 +1542,9 @@ export class FreeStockService {
   async transfer(ids: number[], recipientId: number, userId: number) {
     const actor = await this.actor(userId, ['ADMIN']);
     if (recipientId === actor.id) {
-      throw new BadRequestException('Choose another user to receive these reservations.');
+      throw new BadRequestException(
+        'Choose another user to receive these reservations.',
+      );
     }
     const owner = await this.actor(recipientId);
     this.requireSalesZone(owner);

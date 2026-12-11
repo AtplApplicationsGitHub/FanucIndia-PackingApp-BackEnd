@@ -87,6 +87,15 @@ export class FreeStockQueryDto extends FreeStockPageDto {
   @IsBoolean()
   mine?: boolean;
 }
+export class FreeStockRecipientQueryDto {
+  @ApiPropertyOptional({
+    description: 'Search recipients by name or email.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  search?: string;
+}
 export class StockSnapshotDto {
   @ApiProperty({ description: 'Token returned by the preview for this file.' })
   @IsString()
@@ -131,7 +140,9 @@ export class FreeStockReservationLineDto {
 }
 
 export class FreeStockReservationOwnerDto {
-  @ApiPropertyOptional({ description: 'Sales user to reserve for. Omit to reserve for yourself.' })
+  @ApiPropertyOptional({
+    description: 'Sales user to reserve for. Omit to reserve for yourself.',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -178,7 +189,9 @@ export class ReleaseFreeStockDto {
   reservationIds!: number[];
 }
 export class TransferFreeStockDto extends ReleaseFreeStockDto {
-  @ApiProperty({ description: 'Admin or Sales user who will receive these reservations.' })
+  @ApiProperty({
+    description: 'Admin or Sales user who will receive these reservations.',
+  })
   @IsInt()
   @Min(1)
   @Max(2147483647)
