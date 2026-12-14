@@ -191,6 +191,7 @@ export class IbdPrintService {
       where.OR = [
         { fileName: { contains: term, mode: 'insensitive' } },
         { uploadedByName: { contains: term, mode: 'insensitive' } },
+        { rows: { some: { fjInvoice: { contains: term, mode: 'insensitive' } } } },
       ];
       const id = Number(search?.trim());
       if (Number.isInteger(id) && id > 0 && id <= 2147483647) {
@@ -198,22 +199,40 @@ export class IbdPrintService {
       }
     }
 
-    const [data, total] = await this.prisma.$transaction(
-      [
-        this.prisma.ibdPrintUpload.findMany({
-          where,
-          skip: (page - 1) * limit,
-          take: limit,
-          orderBy: [{ uploadedAt: 'desc' }, { id: 'desc' }],
-        }),
-        this.prisma.ibdPrintUpload.count({ where }),
-      ],
+    return this.prisma.$transaction(
+      async (tx) => {
+        const [uploads, total] = await Promise.all([
+          tx.ibdPrintUpload.findMany({
+            where,
+            skip: (page - 1) * limit,
+            take: limit,
+            orderBy: [{ uploadedAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.ibdPrintUpload.count({ where }),
+        ]);
+        const invoices = await tx.ibdPrintRow.groupBy({
+          by: ['uploadId', 'fjInvoice'],
+          where: { uploadId: { in: uploads.map(({ id }) => id) }, fjInvoice: { not: null } },
+          orderBy: { fjInvoice: 'asc' },
+        });
+        const invoicesByUpload = new Map<number, Set<string>>();
+        for (const { uploadId, fjInvoice } of invoices) {
+          const invoice = fjInvoice?.trim();
+          if (!invoice) continue;
+          const values = invoicesByUpload.get(uploadId) ?? new Set<string>();
+          values.add(invoice);
+          invoicesByUpload.set(uploadId, values);
+        }
+        return {
+          data: uploads.map((upload) => ({
+            ...uploadSummary(upload),
+            invoiceNumbers: [...(invoicesByUpload.get(upload.id) ?? [])],
+          })),
+          pagination: pagination(page, limit, total),
+        };
+      },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
-    return {
-      data: data.map(uploadSummary),
-      pagination: pagination(page, limit, total),
-    };
   }
 
   async detail(uploadId: number, { page, limit, search }: IbdPrintQueryDto) {

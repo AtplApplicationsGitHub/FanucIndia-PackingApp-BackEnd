@@ -806,6 +806,8 @@ model IbdPrintRow {
   caseNumber          String?
   filSoNumber         String?
   weightKg            String?
+  filPoDate           String?
+  refill              String?
   printLogs           Json           @default("[]")
   upload              IbdPrintUpload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
 

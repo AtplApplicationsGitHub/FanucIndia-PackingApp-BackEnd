@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  Equals,
   IsArray,
   IsIn,
   IsInt,
@@ -13,7 +14,6 @@ import {
   Matches,
 } from 'class-validator';
 const MAX_POSTGRES_INT = 2147483647;
-const MAX_ZPL_QUANTITY = 99999999;
 
 export class IbdPrintUploadIdDto {
   @ApiProperty({ minimum: 1, maximum: MAX_POSTGRES_INT })
@@ -76,13 +76,11 @@ export class IbdPrnPreviewDto extends IbdPrintSelectionDto {
     type: Number,
     default: 1,
     minimum: 1,
-    maximum: MAX_ZPL_QUANTITY,
-    description: 'Copies per selected Excel row.',
+    maximum: 1,
+    description: 'One label per saved row.',
   })
   @ValidateIf((_object, value) => value !== undefined)
-  @IsInt()
-  @Min(1)
-  @Max(MAX_ZPL_QUANTITY)
+  @Equals(1)
   quantity?: number;
 }
 

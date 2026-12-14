@@ -64,7 +64,7 @@ export class IbdPrintController {
   @ApiOperation({
     summary: 'List IBD Print uploads',
     description:
-      'Search by upload ID, filename, or uploader. ' +
+      'Search by upload ID, filename, uploader, or invoice number. ' +
       'Optionally filter by uploaded date in IST (YYYY-MM-DD). ' +
       'Returns data and pagination.',
   })
@@ -85,8 +85,8 @@ export class IbdPrintController {
   @ApiOperation({
     summary: 'Import the first worksheet, including incomplete rows',
     description:
-      'Row 1 must contain each configured IBD Print header exactly once. ' +
-      'Capitalization, spacing, and punctuation must match. Blank data cells are accepted. ' +
+      'Map columns using configured headers. Inbound Delivery, Material Number, FIL PO Date, and Refill headers are optional. ' +
+      'Blank data cells are accepted. Combined case numbers separated by & become individual rows. ' +
       'Invalid headers return 400 with missing, unexpected, and duplicate header details.',
   })
   upload(
@@ -153,7 +153,7 @@ export class IbdPrintController {
     summary: 'Generate the ZPL PRN for Swagger preview',
     description:
       'Returns the rendered ZPL in prn. No printer connection is made. ' +
-      'Omit rowIds or send [] for all rows. Quantity defaults to one copy per row.',
+      'Omit rowIds or send [] for all rows. Prints one label per saved row.',
   })
   prnPreview(
     @Param() { id }: IbdPrintUploadIdDto,
@@ -171,7 +171,7 @@ export class IbdPrintController {
       'The backend sends ZPL to that printer on TCP port 9100. ' +
       'ALL is allowed once and requires no rowIds. ' +
       'SELECTED requires non-empty rowIds. ' +
-      'Quantity defaults to one copy per row.',
+      'Prints one label per saved row.',
   })
   print(
     @Param() { id }: IbdPrintUploadIdDto,

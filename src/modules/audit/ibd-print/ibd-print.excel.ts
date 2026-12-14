@@ -16,6 +16,8 @@ export const IBD_PRINT_HEADER_KEYS = {
   caseNumber: 'IBD_PRINT_COLUMN_CASE_NUMBER',
   filSoNumber: 'IBD_PRINT_COLUMN_FIL_SO_NUMBER',
   weightKg: 'IBD_PRINT_COLUMN_WEIGHT_KG',
+  filPoDate: 'IBD_PRINT_COLUMN_FIL_PO_DATE',
+  refill: 'IBD_PRINT_COLUMN_REFILL',
 } as const;
 
 export type IbdPrintField = keyof typeof IBD_PRINT_HEADER_KEYS;
@@ -24,17 +26,27 @@ export const IBD_PRINT_FIELDS = Object.keys(IBD_PRINT_HEADER_KEYS) as IbdPrintFi
 export const IBD_PRINT_DEFAULT_HEADERS: Record<IbdPrintField, string> = {
   inboundDelivery: 'Inbound   De',
   materialNumber: 'Material N',
-  materialDescription: 'Material D',
-  customerName: 'Customer Name',
-  customerM: 'Customer M',
-  filPurchase: 'FIL Purcha',
-  fjOaNumber: 'FJ OA Numb',
-  fjInvoice: 'FJ Invoice',
-  invoiceDate: 'Invoice Da',
-  caseNumber: 'Case Numbe',
-  filSoNumber: 'FIL SO Num',
-  weightKg: 'WEIGHT (Kg',
+  materialDescription: 'Model',
+  customerName: 'Customer name',
+  customerM: 'Customer Machine Model',
+  filPurchase: 'IMPD',
+  fjOaNumber: 'Vendor OA No',
+  fjInvoice: 'Inv.',
+  invoiceDate: 'Inv date',
+  caseNumber: 'Case no',
+  filSoNumber: 'SAP SO No',
+  weightKg: 'Weight',
+  filPoDate: 'FIL PO Date',
+  refill: 'Refill',
 };
+
+const OPTIONAL_HEADERS = new Set<IbdPrintField>([
+  'inboundDelivery', 'materialNumber', 'filPoDate', 'refill',
+]);
+
+function headerKey(value: string) {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
 
 function readCell(value: CellValue): string | null {
   if (value && typeof value === 'object') {
@@ -62,7 +74,7 @@ export async function readIbdPrintWorkbook(
   const sheet = workbook.worksheets[0];
   if (!sheet) throw new BadRequestException('The workbook must contain a worksheet.');
 
-  const fieldByHeader = new Map(IBD_PRINT_FIELDS.map((field) => [headers[field], field]));
+  const fieldByHeader = new Map(IBD_PRINT_FIELDS.map((field) => [headerKey(headers[field]), field]));
   if (fieldByHeader.size !== IBD_PRINT_FIELDS.length || Object.values(headers).some((text) => !text.trim())) {
     throw new InternalServerErrorException('IBD Print requires a unique, nonblank header in SystemConfig for each column.');
   }
@@ -71,10 +83,10 @@ export async function readIbdPrintWorkbook(
   const unexpectedHeaders = new Set<string>();
   const duplicateHeaders = new Set<string>();
   sheet.getRow(1).eachCell((cell, column) => {
-    const name = cell.text;
-    if (name === '') return;
+    const name = cell.text.trim();
+    if (!name) return;
 
-    const field = fieldByHeader.get(name);
+    const field = fieldByHeader.get(headerKey(name));
     if (!field) {
       unexpectedHeaders.add(name);
     } else if (columns.has(field)) {
@@ -85,12 +97,12 @@ export async function readIbdPrintWorkbook(
   });
 
   const missingHeaders = IBD_PRINT_FIELDS
-    .filter((field) => !columns.has(field))
+    .filter((field) => !OPTIONAL_HEADERS.has(field) && !columns.has(field))
     .map((field) => headers[field]);
   if (missingHeaders.length || unexpectedHeaders.size || duplicateHeaders.size) {
     throw new BadRequestException({
       code: 'IBD_PRINT_INVALID_HEADERS',
-      message: 'Row 1 must contain each configured IBD Print header exactly once. Check spelling, capitalization, spacing, and punctuation.',
+      message: 'Check the IBD Print headers in row 1. Use the configured header names without duplicates.',
       details: {
         missingHeaders,
         unexpectedHeaders: [...unexpectedHeaders],
@@ -100,13 +112,22 @@ export async function readIbdPrintWorkbook(
   }
 
   const rows: Prisma.IbdPrintRowCreateManyUploadInput[] = [];
+  let extraRows = 0;
   sheet.eachRow((row, rowNumber) => {
     if (rowNumber === 1) return;
     const data: Prisma.IbdPrintRowCreateManyUploadInput = { rowNumber };
     for (const [field, column] of columns) {
       data[field] = readCell(row.getCell(column).value);
     }
-    rows.push(data);
+    // Keep the saved row numbers unique and ordered after expanding cases.
+    const cases = data.caseNumber?.includes('&')
+      ? data.caseNumber.split('&').map((value) => value.trim()).filter(Boolean)
+      : [];
+    const labels = cases.length ? cases : [data.caseNumber];
+    labels.forEach((caseNumber, index) => {
+      rows.push({ ...data, caseNumber, rowNumber: rowNumber + extraRows + index });
+    });
+    extraRows += labels.length - 1;
   });
   return rows;
 }

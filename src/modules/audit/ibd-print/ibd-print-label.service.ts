@@ -139,8 +139,9 @@ export class IbdPrintLabelService {
 
   private async buildJob(
     uploadId: number,
-    { rowIds, quantity = 1 }: IbdPrnPreviewDto,
+    { rowIds }: IbdPrnPreviewDto,
   ) {
+    const quantity = 1;
     const { data } = await this.uploads.printData(uploadId, rowIds);
     if (!data.length)
       throw new BadRequestException('This upload has no rows to print.');
