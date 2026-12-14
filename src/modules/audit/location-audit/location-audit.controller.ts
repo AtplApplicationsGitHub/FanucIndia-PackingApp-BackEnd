@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Req, UploadedFile, UseInterceptors,
+  Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Query, Req, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
@@ -59,6 +59,18 @@ export class LocationAuditController {
   @ApiResponse({ status: 400, description: 'Invalid upload or bin assignments. Workbook validation errors appear in details.' })
   create(@UploadedFile() file: Express.Multer.File | undefined, @Body() dto: CreateLocationAuditDto, @Req() req: AuthRequest) {
     return this.service.create(file, dto, { id: Number(req.user.userId), name: req.user.name });
+  }
+
+  @Get('plants')
+  @ApiOperation({ summary: 'Search distinct Location Rack plant codes (minimum 3 characters)' })
+  plants(@Query('search') search: string) {
+    return this.service.searchPlants(search);
+  }
+
+  @Get('operators')
+  @ApiOperation({ summary: 'Search USER accounts and show Location Audit eligibility' })
+  operators(@Query('search') search: string) {
+    return this.service.searchOperators(search);
   }
 
   @Get(':id')

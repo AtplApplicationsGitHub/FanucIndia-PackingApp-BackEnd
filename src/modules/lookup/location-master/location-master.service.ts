@@ -37,8 +37,8 @@ function validateRowFormat(rows: LocationUploadRow[]): LocationUploadRow[] {
     if (row.errors.length) continue;
     const { plantCode, masterBarcode, rackNumber, errors } = row;
     if (!plantCode) errors.push('Plant Code is required.');
-    if (!/^[A-Za-z0-9]{15}$/.test(masterBarcode)) {
-      errors.push('Master Barcode must contain exactly 15 letters or digits.');
+    if (!/^[A-Za-z0-9]+$/.test(masterBarcode)) {
+      errors.push('Master Barcode is required and may contain only letters and digits.');
     }
     if (!rackNumber) errors.push('Rack Number is required.');
 

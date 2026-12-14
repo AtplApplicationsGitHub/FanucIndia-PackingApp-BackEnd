@@ -11,7 +11,7 @@ import { LocationAuditMobileService } from './location-audit-mobile.service';
 class SubmitLocationBinDto {
   @ApiProperty({ example: '111111111111111' })
   @IsString()
-  @Matches(/^[A-Za-z0-9]{15}$/)
+  @Matches(/^[A-Za-z0-9]+$/)
   masterBarcode!: string;
 
   @ApiProperty({ example: '97b6e547-217b-4aca-b5be-0fc984a20db9' })

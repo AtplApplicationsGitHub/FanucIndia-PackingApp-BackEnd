@@ -42,6 +42,6 @@ export class DeleteLocationQueryDto {
   })
   @IsOptional()
   @IsString()
-  @Matches(/^[A-Za-z0-9]{15}$/)
+  @Matches(/^[A-Za-z0-9]+$/)
   masterBarcode?: string;
 }

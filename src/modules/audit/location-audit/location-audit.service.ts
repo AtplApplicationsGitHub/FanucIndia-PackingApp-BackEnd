@@ -54,6 +54,35 @@ function readBinOperators(raw: string | undefined, rows: LocationAuditUploadRow[
 export class LocationAuditService {
   constructor(private readonly prisma: PrismaService, private readonly operators: AuditOperatorsService) {}
 
+  private searchTerm(search: string) {
+    const term = typeof search === 'string' ? search.trim() : '';
+    return term.length < 3 ? '' : term.replace(/[\\%_]/g, '\\$&');
+  }
+
+  async searchPlants(search: string) {
+    const contains = this.searchTerm(search);
+    if (!contains) return { data: [] };
+    const plants = await this.prisma.locationRack.findMany({
+      where: { plantCode: { contains, mode: 'insensitive' } },
+      distinct: ['plantCode'],
+      select: { plantCode: true },
+      orderBy: { plantCode: 'asc' },
+    });
+    return { data: plants.map(({ plantCode }) => plantCode) };
+  }
+
+  async searchOperators(search: string) {
+    const contains = this.searchTerm(search);
+    if (!contains) return { data: [] };
+    const match = { contains, mode: 'insensitive' as const };
+    const data = await this.prisma.user.findMany({
+      where: { role: 'USER', OR: [{ name: match }, { email: match }] },
+      select: { id: true, name: true, email: true, accessLocationAudit: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+    return { data };
+  }
+
   async preview(file: Express.Multer.File | undefined, dto: PreviewLocationAuditDto) {
     const upload = await readLocationAuditUpload(file);
     const result = await this.validate(this.prisma, dto.plantCode, upload.rows, new Map());

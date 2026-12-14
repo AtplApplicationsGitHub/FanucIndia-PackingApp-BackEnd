@@ -1066,7 +1066,7 @@ model FreeStockReservationArchive {
 
 model Location {
   plantCode     String
-  masterBarcode String       @db.VarChar(15)
+  masterBarcode String
   rackNumber    String
   createdAt     DateTime?    @default(now()) @db.Timestamptz(3)
   createdBy     String?
@@ -1082,7 +1082,7 @@ model Location {
 model LocationRack {
   id            Int        @id @default(autoincrement())
   // A SQL unique index on lower(masterBarcode) also enforces case-insensitive global uniqueness.
-  masterBarcode String     @unique @db.VarChar(15)
+  masterBarcode String     @unique
   plantCode     String
   createdAt     DateTime?  @default(now()) @db.Timestamptz(3)
   createdBy     String?
@@ -1116,7 +1116,7 @@ model LocationAuditBin {
   id             Int                          @id @default(autoincrement())
   auditId        Int
   storageBin     String
-  masterBarcode  String                       @db.VarChar(15)
+  masterBarcode  String
   operatorId     Int?
   operatorName   String
   downloadedAt   DateTime?                    @db.Timestamptz(3)

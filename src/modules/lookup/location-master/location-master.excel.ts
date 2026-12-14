@@ -115,7 +115,7 @@ export async function createLocationWorkbook(entries: LocationWorkbookEntry[]): 
     ['Add new rows below the saved rows in the Locations sheet. Keep the header and saved rows as they are.'],
     ['Enter Plant Code, Master Barcode, and Rack Number on every new row.'],
     ['Add a new row with the existing Master Barcode to add another rack to that barcode.'],
-    ['Master Barcode must contain exactly 15 letters or digits. Use text cells to preserve leading zeros.'],
+    ['Master Barcode must contain only letters and digits. Use text cells to preserve long codes and leading zeros.'],
     ['Plant Code, Master Barcode, and Rack Number are matched without regard to letter case.'],
     ['A Master Barcode belongs to one plant.'],
     ['A Rack Number may appear only once per plant. You may reuse it in a different plant.'],

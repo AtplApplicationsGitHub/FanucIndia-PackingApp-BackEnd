@@ -182,7 +182,7 @@ export class LocationAuditMobileService {
         }
       }
       const uploadedAt = new Date();
-      const binResults = [];
+      const binResults: { binId: number; scanResult: typeof result }[] = [];
       for (const bin of pending) {
         const reads = bin.expectedOrders.flatMap((order) => readsByOrder.get(order.id) ?? []);
         // Keep unknowns once under the first submitted bin and retain the input there for retry validation.
