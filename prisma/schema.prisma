@@ -1143,3 +1143,42 @@ model LocationAuditExpectedOrder {
 
   @@unique([binId, rowNumber])
 }
+
+enum RfidTagPrintStatus {
+  PENDING
+  SENT
+  FAILED
+  UNKNOWN
+  CONFIRMED
+}
+
+model RfidTagPrintRow {
+  id          Int               @id @default(autoincrement())
+  displayText String?
+  tagNumber   String
+  createdBy   String
+  createdAt   DateTime          @default(now()) @db.Timestamptz(3)
+  printedBy   String?
+  printedAt   DateTime?         @db.Timestamptz(3)
+  logs        RfidTagPrintLog[]
+
+  @@index([createdAt, id])
+}
+
+model RfidTagPrintLog {
+  id          Int                @id @default(autoincrement())
+  rowId       Int
+  jobId       String             @db.Uuid
+  status      RfidTagPrintStatus @default(PENDING)
+  error       String?
+  quantity    Int                @default(1)
+  printedAt   DateTime?          @db.Timestamptz(3)
+  printedBy   String
+  printerId   Int
+  attemptedAt DateTime           @default(now()) @db.Timestamptz(3)
+  completedAt DateTime?          @db.Timestamptz(3)
+  row         RfidTagPrintRow    @relation(fields: [rowId], references: [id], onDelete: Restrict)
+
+  @@unique([jobId, rowId])
+  @@index([rowId, attemptedAt, id])
+}
