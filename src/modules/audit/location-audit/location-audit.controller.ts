@@ -62,8 +62,8 @@ export class LocationAuditController {
   }
 
   @Get('plants')
-  @ApiOperation({ summary: 'Search distinct Location Rack plant codes (minimum 3 characters)' })
-  plants(@Query('search') search: string) {
+  @ApiOperation({ summary: 'List distinct Location Rack plant codes with optional search' })
+  plants(@Query('search') search?: string) {
     return this.service.searchPlants(search);
   }
 

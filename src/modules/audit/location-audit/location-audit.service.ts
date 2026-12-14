@@ -59,11 +59,11 @@ export class LocationAuditService {
     return term.length < 3 ? '' : term.replace(/[\\%_]/g, '\\$&');
   }
 
-  async searchPlants(search: string) {
-    const contains = this.searchTerm(search);
-    if (!contains) return { data: [] };
+  async searchPlants(search?: string) {
+    const term = typeof search === 'string' ? search.trim() : '';
+    const contains = term.replace(/[\\%_]/g, '\\$&');
     const plants = await this.prisma.locationRack.findMany({
-      where: { plantCode: { contains, mode: 'insensitive' } },
+      where: contains ? { plantCode: { contains, mode: 'insensitive' } } : undefined,
       distinct: ['plantCode'],
       select: { plantCode: true },
       orderBy: { plantCode: 'asc' },
