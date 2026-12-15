@@ -36,6 +36,7 @@ import {
   FreeStockReservationOwnerDto,
   ReleaseFreeStockDto,
   ReserveFreeStockDto,
+  SelectedFreeStockDto,
   StockSnapshotDto,
   FreeStockSoDto,
   FreeStockSoDetailDto,
@@ -201,7 +202,7 @@ export class FreeStockController {
   @ApiBody({ schema: FILE_BODY })
   @ApiOperation({
     summary:
-      'Preview valid SAP rows, show invalid-row identities/columns/reasons, and estimate inserts, updates and protected rows without saving',
+      'Preview valid SAP rows, show invalid-row identities/columns/reasons, and estimate inserts, updates, closures and protected rows without saving',
   })
   previewStock(
     @UploadedFile() file: Express.Multer.File | undefined,
@@ -231,7 +232,7 @@ export class FreeStockController {
   })
   @ApiOperation({
     summary:
-      'Import the reviewed SAP file atomically. skipInvalidRows=true explicitly skips invalid rows and protects matching existing stock. Omitted rows keep their current status.',
+      'Import the reviewed SAP file atomically. skipInvalidRows=true explicitly skips invalid rows and protects matching existing stock. Omitted stock and its active reservations are closed.',
   })
   uploadStock(
     @UploadedFile() file: Express.Multer.File | undefined,
@@ -365,9 +366,9 @@ export class FreeStockController {
   @Roles('ADMIN', 'SALES')
   @ApiOperation({
     summary:
-      'Preview selected rows without saving: full, partial and unavailable allocations by automatic material-only',
+      'Preview the available quantity on each exact selected stock row without saving',
   })
-  previewSelected(@Body() dto: ReserveFreeStockDto, @Req() req: AuthRequest) {
+  previewSelected(@Body() dto: SelectedFreeStockDto, @Req() req: AuthRequest) {
     return this.service.previewSelectedReservation(
       dto,
       Number(req.user.userId),

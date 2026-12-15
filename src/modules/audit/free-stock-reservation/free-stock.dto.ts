@@ -160,7 +160,24 @@ export class ReserveFreeStockDto extends FreeStockReservationOwnerDto {
   lines!: FreeStockReservationLineDto[];
 }
 
-export class ConfirmSelectedFreeStockDto extends ReserveFreeStockDto {
+export class SelectedFreeStockReservationLineDto extends FreeStockReservationLineDto {
+  @ApiProperty({ description: 'ID of the exact stock row selected in the table.' })
+  @IsInt()
+  @Min(1)
+  @Max(2147483647)
+  stockItemId!: number;
+}
+
+export class SelectedFreeStockDto extends FreeStockReservationOwnerDto {
+  @ApiProperty({ type: [SelectedFreeStockReservationLineDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => SelectedFreeStockReservationLineDto)
+  lines!: SelectedFreeStockReservationLineDto[];
+}
+
+export class ConfirmSelectedFreeStockDto extends SelectedFreeStockDto {
   @ApiProperty({
     description: 'Signed preview token for these selected rows and quantities.',
   })

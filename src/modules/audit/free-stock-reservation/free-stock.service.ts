@@ -16,6 +16,7 @@ import type {
   FreeStockPageDto,
   FreeStockQueryDto,
   ReserveFreeStockDto,
+  SelectedFreeStockDto,
 } from './free-stock.dto';
 import {
   normalizeReservationLines,
@@ -25,7 +26,7 @@ import {
 } from './free-stock-excel';
 import { FreeStockColumnConfigService } from './free-stock-column-config.service';
 import { planStockSnapshot } from './free-stock-snapshot';
-import { allocateClosestStock } from './free-stock-allocation';
+import { allocateStock, type StockAllocationRequest } from './free-stock-allocation';
 
 import { FreeStockPreviewActivityService } from './free-stock-preview-activity.service';
 
@@ -254,7 +255,7 @@ export class FreeStockService {
         skippedRows: parsed.issues.length,
         insertedRows: plan.insertedRows,
         updatedRows: plan.updatedRows,
-        wouldCloseRows: 0,
+        wouldCloseRows: plan.missingRows,
         protectedRows: plan.protectedIds.length,
         issues: parsed.issues,
         sample: parsed.rows.slice(0, 25),
@@ -323,27 +324,23 @@ export class FreeStockService {
           });
         }
         const now = new Date();
-        // Uploads may omit existing stock. Keep both the stock and its reservation active.
-        // const missing: Prisma.FreeStockItemWhereInput = {
-        //   status: { not: 'CLOSED' },
-        //   lastSeenUploadId: { not: upload.id },
-        // };
-        // await tx.freeStockReservation.updateMany({
-        //   where: {
-        //     releasedAt: null,
-        //     closedAt: null,
-        //     stockItem: { is: missing },
-        //   },
-        //   data: { closedAt: now },
-        // });
-        // const closed = await tx.freeStockItem.updateMany({
-        //   where: missing,
-        //   data: {
-        //     status: 'CLOSED',
-        //     closedAt: now,
-        //     closedByUploadId: upload.id,
-        //   },
-        // });
+        // This complete snapshot supersedes stock omitted from the file.
+        const missing: Prisma.FreeStockItemWhereInput = {
+          status: { not: 'CLOSED' },
+          lastSeenUploadId: { not: upload.id },
+        };
+        await tx.freeStockReservation.updateMany({
+          where: {
+            releasedAt: null,
+            closedAt: null,
+            stockItem: { is: missing },
+          },
+          data: { closedAt: now },
+        });
+        const closed = await tx.freeStockItem.updateMany({
+          where: missing,
+          data: { status: 'CLOSED', closedAt: now, closedByUploadId: upload.id },
+        });
         const saved = await tx.freeStockUpload.update({
           where: { id: upload.id },
           data: {
@@ -351,7 +348,7 @@ export class FreeStockService {
             totalRows: parsed.totalRows,
             insertedRows: plan.insertedRows,
             updatedRows: plan.updatedRows,
-            closedRows: 0,
+            closedRows: closed.count,
             completedAt: now,
           },
         });
@@ -1272,20 +1269,30 @@ export class FreeStockService {
     );
   }
 
-  async previewSelectedReservation(dto: ReserveFreeStockDto, userId: number) {
+  private selectedReservationLines(dto: SelectedFreeStockDto): StockAllocationRequest[] {
+    return normalizeReservationLines(dto.lines).map((line, index) => {
+      const { stockItemId } = dto.lines[index];
+      if (!Number.isInteger(stockItemId) || stockItemId < 1 || stockItemId > 2147483647) {
+        throw new BadRequestException('Select a valid stock row for each manual reservation.');
+      }
+      return { ...line, stockItemId };
+    });
+  }
+
+  async previewSelectedReservation(dto: SelectedFreeStockDto, userId: number) {
     const actor = await this.actor(userId);
     const owner = await this.reservationOwner(actor, dto.ownerId);
-    const lines = normalizeReservationLines(dto.lines);
+    const lines = this.selectedReservationLines(dto);
     return this.previewAllocations(actor.id, lines, undefined, owner.id);
   }
 
   private async previewAllocations(
     userId: number,
-    lines: ReservationInput[],
+    lines: StockAllocationRequest[],
     options?: { sourceFileName: string | null },
     ownerId = userId,
   ) {
-    const preview = await this.locked((tx) => this.bulkAllocation(tx, lines));
+    const preview = await this.locked((tx) => this.buildAllocation(tx, lines));
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
     const previewToken = this.signBulkPreview(
       userId,
@@ -1316,7 +1323,7 @@ export class FreeStockService {
   ) {
     const actor = await this.actor(userId);
     const owner = await this.reservationOwner(actor, dto.ownerId);
-    const lines = normalizeReservationLines(dto.lines);
+    const lines = this.selectedReservationLines(dto);
     const approved = this.approvedBulkFingerprint(
       dto.previewToken,
       actor.id,
@@ -1325,14 +1332,15 @@ export class FreeStockService {
     return this.confirmAllocation(actor, lines, approved, null, owner);
   }
 
-  private async bulkAllocation(
+  private async buildAllocation(
     tx: Prisma.TransactionClient,
-    lines: ReservationInput[],
+    lines: StockAllocationRequest[],
   ) {
+    const ids = [...new Set(lines.flatMap(({ stockItemId }) => stockItemId === undefined ? [] : [stockItemId]))];
     const codes = [...new Set(lines.map((line) => line.materialCode))];
     const items = await tx.freeStockItem.findMany({
       where: {
-        materialCode: { in: codes },
+        ...(ids.length ? { id: { in: ids } } : { materialCode: { in: codes } }),
         status: {
           in: ['OPEN', 'RESERVED'],
         },
@@ -1342,7 +1350,7 @@ export class FreeStockService {
       },
       include: ACTIVE_STOCK_INCLUDE,
     });
-    const allocation = allocateClosestStock(lines, items);
+    const allocation = allocateStock(lines, items);
     const fingerprint = createHash('sha256')
       .update(JSON.stringify(allocation))
       .digest('hex');
@@ -1451,13 +1459,13 @@ export class FreeStockService {
   /** Both Excel and selected-row confirmations share the same atomic allocator. */
   private async confirmAllocation(
     actor: Actor,
-    lines: ReservationInput[],
+    lines: StockAllocationRequest[],
     approved: string | null,
     sourceFileName: string | null,
     owner = actor,
   ) {
     return this.locked(async (tx) => {
-      const preview = await this.bulkAllocation(tx, lines);
+      const preview = await this.buildAllocation(tx, lines);
       if (approved !== null && preview.fingerprint !== approved)
         throw new ConflictException({
           code: 'FREE_STOCK_BULK_PREVIEW_CHANGED',

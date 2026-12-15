@@ -57,5 +57,6 @@ export function planStockSnapshot(parsed: StockFileResult, existing: ExistingSto
     insertedRows: parsed.rows.length - matched.size,
     updatedRows: matched.size,
     protectedIds,
+    missingRows: existing.length - used.size - protectedIds.length,
   };
 }

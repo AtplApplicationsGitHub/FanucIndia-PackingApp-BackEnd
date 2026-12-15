@@ -25,9 +25,11 @@ export function getUnreservedQty(item: AllocationStock) {
   return Prisma.Decimal.max(0, item.stockQty.minus(reservedQty));
 }
 
-/** Only allocated quantities are deducted during the allocation simulation. */
-export function allocateClosestStock(
-  lines: ReservationInput[],
+export type StockAllocationRequest = ReservationInput & { stockItemId?: number };
+
+/** Excel requests use the existing quantity ranking. Manual requests use their selected stock row. */
+export function allocateStock(
+  lines: StockAllocationRequest[],
   items: AllocationStock[],
 ) {
   type AvailableStock = AllocationStock & {
@@ -35,6 +37,7 @@ export function allocateClosestStock(
   };
 
   const eligible = new Map<string, AvailableStock[]>();
+  const byId = new Map<number, AvailableStock>();
 
   for (const item of items) {
     const unreservedQty = getUnreservedQty(item);
@@ -49,10 +52,9 @@ export function allocateClosestStock(
       eligible.set(key, bucket);
     }
 
-    bucket.push({
-      ...item,
-      unreservedQty,
-    });
+    const stock = { ...item, unreservedQty };
+    bucket.push(stock);
+    byId.set(item.id, stock);
   }
 
   const pools = new Map(
@@ -107,10 +109,12 @@ export function allocateClosestStock(
       allocatedQty: string;
       version: string;
     }[] = [];
-    const pool = pools.get(line.materialCode);
+    const exact = line.stockItemId === undefined ? undefined : byId.get(line.stockItemId);
+    const pool = line.stockItemId === undefined ? pools.get(line.materialCode) : undefined;
     while (remaining.greaterThan(0)) {
-      const best = pool?.take(remaining);
-      if (!best) break;
+      const best = pool ? pool.take(remaining) : exact;
+      if (!best || !best.unreservedQty.greaterThan(0)) break;
+      if (exact && exact.materialCode.trim().toUpperCase() !== line.materialCode) break;
       const amount = Prisma.Decimal.min(remaining, best.unreservedQty);
       allocations.push({
         stockItemId: best.id,
@@ -147,7 +151,9 @@ export function allocateClosestStock(
           ? 'Fully allocated.'
           : status === 'PARTIAL'
             ? 'Partially allocated; remaining quantity is unavailable.'
-            : 'No unreserved stock is available.',
+            : line.stockItemId === undefined
+              ? 'No unreserved stock is available.'
+              : 'No unreserved stock is available on the selected batch row.',
       allocations,
     };
   });
