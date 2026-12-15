@@ -26,7 +26,8 @@ async function bootstrap() {
   const bomAuditMobileJson = json({ limit: BOM_AUDIT_MOBILE_JSON_LIMIT });
   app.use((req: Request, res: Response, next: NextFunction) =>
     req.path.includes(BOM_AUDIT_MOBILE_PATH_PREFIX) ||
-    req.path.includes(CYCLE_COUNT_AUDIT_MOBILE_PATH_PREFIX)
+    req.path.includes(CYCLE_COUNT_AUDIT_MOBILE_PATH_PREFIX) ||
+    req.path.includes('/fourth-axis-audit/mobile')
       ? bomAuditMobileJson(req, res, next)
       : next(),
   );

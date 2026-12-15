@@ -14,11 +14,18 @@ export interface AuditOperator {
 export class AuditOperatorsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getOperators(auditType?: AuditType, includeIneligible = false) {
+  async getOperators(auditType?: AuditType, includeIneligible = false, search?: string) {
+    const term = typeof search === 'string' ? search.trim() : '';
+    if (search !== undefined && term.length < 3) {
+      return { message: 'Enter at least 3 characters.', count: 0, data: [] };
+    }
+    const contains = term.replace(/[\\%_]/g, '\\$&');
+    const match = { contains, mode: 'insensitive' as const };
+    const searchWhere = contains ? { OR: [{ name: match }, { email: match }] } : {};
     if (auditType && includeIneligible) {
       const accessField = auditModuleAccessFields[auditType];
       const users = await this.prisma.user.findMany({
-        where: { role: AUDIT_OPERATOR_ROLE },
+        where: { role: AUDIT_OPERATOR_ROLE, ...searchWhere },
         select: { id: true, name: true, email: true, ...auditModuleAccessSelect },
         orderBy: { name: 'asc' },
       });
@@ -32,7 +39,7 @@ export class AuditOperatorsService {
     }
 
     const operators = await this.prisma.user.findMany({
-      where: { role: AUDIT_OPERATOR_ROLE, ...(auditType && { [auditModuleAccessFields[auditType]]: true }) },
+      where: { role: AUDIT_OPERATOR_ROLE, ...searchWhere, ...(auditType && { [auditModuleAccessFields[auditType]]: true }) },
       select: { id: true, name: true, email: true },
       orderBy: { name: 'asc' },
     });

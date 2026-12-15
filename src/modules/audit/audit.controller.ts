@@ -19,12 +19,14 @@ export class AuditController {
     summary: 'Operator dropdown, optionally filtered by granted audit module (id, name, email)',
   })
   @ApiQuery({ name: 'includeIneligible', required: false, type: Boolean })
+  @ApiQuery({ name: 'search', required: false, description: 'Operator name or email, minimum 3 characters.' })
   @ApiResponse({ status: 200, description: 'List of operators' })
   getOperators(
     @Query('auditType') auditType?: string,
     @Query('includeIneligible') includeIneligible?: string,
+    @Query('search') search?: string,
   ) {
-    return this.auditService.getOperators(auditType, includeIneligible === 'true');
+    return this.auditService.getOperators(auditType, includeIneligible === 'true', search);
   }
 
   @Get('statuses')
@@ -43,7 +45,7 @@ export class AuditController {
       'How many audits are in each status (ASSIGNED, IN_PROGRESS, RECONCILIATION_PENDING, CLOSED) for every audit type + overall total',
     description:
       'One API for all 4 audit types. Optional filters: auditType, fromDate / toDate (audit created date, IST, both days included). ' +
-      'Includes created Location Audits. Free Stock / 4th Axis audit returns 0 (available: false) until built.',
+      'Includes Location and 4th Axis audits.',
   })
   @ApiResponse({ status: 200, description: 'Counts per audit type and status' })
   @ApiResponse({ status: 400, description: 'Invalid auditType or date / date range' })
@@ -60,7 +62,7 @@ export class AuditController {
       '+ details (fields only that audit type has). Search also finds a storage bin. ' +
       'View audit details through the relevant audit API, including /audit/reconciliation/LOCATION_AUDIT/:id. ' +
       'Delete ASSIGNED audits through DELETE /audit/:auditType/:id. ' +
-      'Free Stock / 4th Axis returns an empty list (available: false) until built.',
+      '4th Axis audits include the expected tag count.',
   })
   @ApiResponse({ status: 200, description: 'Paginated audits of the selected audit type' })
   @ApiResponse({ status: 400, description: 'Invalid auditType / status / date / date range' })

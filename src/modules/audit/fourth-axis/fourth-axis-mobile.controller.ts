@@ -1,0 +1,46 @@
+import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Req } from '@nestjs/common';
+import { ApiBearerAuth, ApiHeader, ApiTags } from '@nestjs/swagger';
+import { IsArray, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { Roles } from '../../auth/roles.decorator';
+import { AuthRequest } from '../../auth/types/auth-request.type';
+import { readAuditDownloadOwner } from '../shared/audit-download-owner';
+import { RequireAuditModule } from '../shared/audit-module-access.guard';
+import { AUDIT_TYPE } from '../shared/audit.constants';
+import { FourthAxisMobileService } from './fourth-axis-mobile.service';
+
+class FourthAxisSubmitDto {
+  @IsUUID('4')
+  submissionId!: string;
+
+  @IsArray()
+  @IsString({ each: true })
+  @MaxLength(255, { each: true })
+  @Matches(/^[^\x00-\x1F\x7F]*\S[^\x00-\x1F\x7F]*$/, { each: true })
+  codes!: string[];
+}
+
+@ApiTags('4th Axis Audit - Handheld')
+@ApiBearerAuth()
+@ApiHeader({ name: 'X-Audit-Device-Id', description: 'Handheld and server identifier.' })
+@Roles('USER')
+@RequireAuditModule(AUDIT_TYPE.FREE_STOCK)
+@Controller('fourth-axis-audit/mobile')
+export class FourthAxisMobileController {
+  constructor(private readonly service: FourthAxisMobileService) {}
+
+  @Get('my-tasks')
+  tasks(@Req() req: AuthRequest) {
+    return this.service.myTasks(Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']));
+  }
+
+  @Get(':id')
+  download(@Param('id', ParseIntPipe) id: number, @Req() req: AuthRequest) {
+    return this.service.download(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']));
+  }
+
+  @Post(':id/submit')
+  @HttpCode(200)
+  submit(@Param('id', ParseIntPipe) id: number, @Body() dto: FourthAxisSubmitDto, @Req() req: AuthRequest) {
+    return this.service.submit(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']), dto.submissionId, dto.codes);
+  }
+}

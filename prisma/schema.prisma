@@ -58,6 +58,8 @@ model User {
   ibdPrintUploads       IbdPrintUpload[]
   locationAuditsCreated LocationAudit[]
   locationAuditBins     LocationAuditBin[]
+  fourthAxisAuditsAssigned FourthAxisAudit[] @relation("FourthAxisAuditOperator")
+  fourthAxisAuditsCreated  FourthAxisAudit[] @relation("FourthAxisAuditCreatedBy")
 
 }
 
@@ -1183,4 +1185,40 @@ model RfidTagPrintLog {
 
   @@unique([jobId, rowId])
   @@index([rowId, attemptedAt, id])
+}
+
+model FourthAxisAudit {
+  id            Int                  @id @default(autoincrement())
+  auditNo       String               @unique @db.VarChar(40)
+  auditName     String               @db.VarChar(255)
+  fileName      String               @db.VarChar(500)
+  operatorId    Int?
+  operatorName  String
+  createdById   Int?
+  createdByName String
+  createdAt     DateTime             @default(now()) @db.Timestamptz(3)
+  status        String               @default("ASSIGNED") @db.VarChar(40)
+  operator      User?                @relation("FourthAxisAuditOperator", fields: [operatorId], references: [id], onDelete: SetNull)
+  createdBy     User?                @relation("FourthAxisAuditCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  lines         FourthAxisAuditLine[]
+  downloadedAt DateTime?            @db.Timestamptz(3)
+  downloadOwnerId String?            @db.Uuid
+  uploadedAt   DateTime?             @db.Timestamptz(3)
+  submissionId String?              @db.Uuid
+  scanResult   Json?
+
+  @@index([status, createdAt])
+  @@index([operatorId, status])
+}
+
+model FourthAxisAuditLine {
+  id             Int             @id @default(autoincrement())
+  auditId        Int
+  rowNumber      Int
+  tagNumber      String
+  classification String?
+  audit          FourthAxisAudit @relation(fields: [auditId], references: [id], onDelete: Cascade)
+
+  @@unique([auditId, rowNumber])
+  @@index([auditId, classification])
 }

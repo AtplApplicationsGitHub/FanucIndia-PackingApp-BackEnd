@@ -21,6 +21,8 @@ import {
 import { QueryAuditStatusCountsDto } from './dto/query-audit-status-counts.dto';
 import { QueryAuditListDto } from './dto/query-audit-list.dto';
 import { BomAuditService } from './bom-completeness/bom-audit.service';
+import { fourthAxisVisibility } from './fourth-axis/fourth-axis-mobile.service';
+import { FourthAxisService } from './fourth-axis/fourth-axis.service';
 import { LocationAuditService } from './location-audit/location-audit.service';
 import { foreignLocationAuditBin } from './location-audit/location-audit-mobile.service';
 
@@ -73,20 +75,21 @@ export class AuditService {
     private readonly bomAudits: BomAuditService,
     private readonly cycleCountAudits: CycleCountAuditService,
     private readonly locationAudits: LocationAuditService,
+    private readonly fourthAxisAudits: FourthAxisService,
   ) {
     this.counters = {
       [AUDIT_TYPE.BOM_COMPLETENESS]: (where) => this.prisma.bomAudit.count({ where }),
       [AUDIT_TYPE.CYCLE_COUNT]: (where) => this.prisma.cycleCountAudit.count({ where }),
       [AUDIT_TYPE.LOCATION_AUDIT]: null,
-      [AUDIT_TYPE.FREE_STOCK]: null, // TODO: Free Stock / 4th Axis module (next)
+      [AUDIT_TYPE.FREE_STOCK]: (where) => this.prisma.fourthAxisAudit.count({ where }),
     };
   }
 
-  getOperators(auditType?: string, includeIneligible = false) {
+  getOperators(auditType?: string, includeIneligible = false, search?: string) {
     if (auditType !== undefined && !AUDIT_TYPE_VALUES.some((type) => type === auditType)) {
       throw new BadRequestException('Invalid audit type.');
     }
-    return this.operators.getOperators(auditType as AuditType | undefined, includeIneligible);
+    return this.operators.getOperators(auditType as AuditType | undefined, includeIneligible, search);
   }
 
   getStatuses() {
@@ -208,6 +211,15 @@ export class AuditService {
         statusCounts = result.statusCounts;
         break;
       }
+      case AUDIT_TYPE.FREE_STOCK: {
+        const result = await this.fourthAxisAudits.findAll({ ...filters, createdAt });
+        rows = result.data.map((audit) => this.toListRow(auditType, {
+          ...audit, storageBinCount: 0, storageBins: [],
+        }, { fileName: audit.fileName, expectedTagCount: audit._count.lines }));
+        pagination = result.pagination;
+        statusCounts = result.statusCounts;
+        break;
+      }
       default:
         available = false;
     }
@@ -320,6 +332,14 @@ export class AuditService {
                 bins: { some: downloadedBin, none: foreignBin },
               },
             }),
+          ]);
+          return { auditType, label: AUDIT_TYPE_LABELS[auditType], available: true, assigned, inProgress, total: assigned + inProgress };
+        }
+        if (auditType === AUDIT_TYPE.FREE_STOCK) {
+          const scope = fourthAxisVisibility(operatorId, ownerId);
+          const [assigned, inProgress] = await Promise.all([
+            this.prisma.fourthAxisAudit.count({ where: { ...scope, status: AUDIT_STATUS.ASSIGNED } }),
+            this.prisma.fourthAxisAudit.count({ where: { ...scope, status: AUDIT_STATUS.IN_PROGRESS } }),
           ]);
           return { auditType, label: AUDIT_TYPE_LABELS[auditType], available: true, assigned, inProgress, total: assigned + inProgress };
         }

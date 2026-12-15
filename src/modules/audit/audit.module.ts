@@ -1,5 +1,6 @@
 import { CycleCountAuditModule } from './cycle-count/cycle-count-audit.module';
 import { Module } from '@nestjs/common';
+import { FourthAxisModule } from './fourth-axis/fourth-axis.module';
 import { AuditSharedModule } from './shared/audit-shared.module';
 import { BomAuditModule } from './bom-completeness/bom-audit.module';
 import { FreeStockModule } from './free-stock-reservation/free-stock.module';
@@ -21,6 +22,7 @@ import { LocationAuditModule } from './location-audit/location-audit.module';
     IbdPrintModule,
     RfidTagPrintModule,
     LocationAuditModule,
+    FourthAxisModule,
   ],
   controllers: [AuditController, AuditMobileController],
   providers: [AuditService],

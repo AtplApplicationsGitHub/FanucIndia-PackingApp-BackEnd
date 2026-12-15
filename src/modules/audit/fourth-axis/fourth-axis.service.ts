@@ -1,0 +1,150 @@
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../../../prisma.service';
+import { AuditOperatorsService } from '../shared/audit-operators.service';
+import { AUDIT_NO_REGISTRY, AUDIT_STATUS, AUDIT_STATUS_VALUES, AUDIT_TYPE, toStatusFilter } from '../shared/audit.constants';
+import { nextAuditNo } from '../shared/audit-number.util';
+import { ReleaseFourthAxisDto } from './fourth-axis.dto';
+import { readFourthAxisWorkbook } from './fourth-axis.excel';
+
+const BATCH_SIZE = 500;
+
+type ListFilters = {
+  search?: string;
+  status?: string;
+  createdAt?: Prisma.DateTimeFilter;
+  page: number;
+  limit: number;
+};
+
+@Injectable()
+export class FourthAxisService {
+  constructor(private readonly prisma: PrismaService, private readonly operators: AuditOperatorsService) {}
+
+  async preview(file?: Express.Multer.File, tagColumn?: number) {
+    const upload = await readFourthAxisWorkbook(file, tagColumn);
+    if (upload.selectedColumn === null) return { data: upload };
+
+    // Apply the same validation again before release in case the master changes.
+    await this.classify(this.prisma, upload.rows);
+    return { data: upload };
+  }
+
+  async release(file: Express.Multer.File | undefined, dto: ReleaseFourthAxisDto, userId: number, userName: string) {
+    const upload = await readFourthAxisWorkbook(file, dto.tagColumn);
+    if (upload.selectedColumn === null) throw new BadRequestException('Choose the Tag Number column.');
+
+    const data = await this.prisma.$transaction(async (tx) => {
+      const { valid } = await this.operators.checkOperatorIds([dto.operatorId], AUDIT_TYPE.FREE_STOCK, tx);
+      const operator = valid.get(dto.operatorId);
+      if (!operator) {
+        throw new BadRequestException('Select a Terminal Operator with 4th Axis module access.');
+      }
+      const classified = await this.classify(tx, upload.rows);
+      const sequence = AUDIT_NO_REGISTRY.FREE_STOCK;
+      const auditNo = await nextAuditNo(tx, {
+        ...sequence,
+        findLastAuditNo: async (startsWith) => (await tx.fourthAxisAudit.findFirst({
+          where: { auditNo: { startsWith } },
+          orderBy: { auditNo: 'desc' },
+          select: { auditNo: true },
+        }))?.auditNo ?? null,
+      });
+      const audit = await tx.fourthAxisAudit.create({
+        data: {
+          auditNo, auditName: dto.auditName, fileName: upload.fileName,
+          operatorId: operator.id, operatorName: operator.name,
+          createdById: userId, createdByName: userName,
+        },
+      });
+      for (let i = 0; i < classified.length; i += BATCH_SIZE) {
+        await tx.fourthAxisAuditLine.createMany({
+          data: classified.slice(i, i + BATCH_SIZE).map((row) => ({ auditId: audit.id, ...row })),
+        });
+      }
+      const classifications = [...new Set(classified.flatMap((row) => row.classification ? [row.classification] : []))].sort();
+      return { ...audit, expectedTagCount: classified.length, classifications };
+    }, { timeout: 60000 });
+    return { message: '4th Axis audit released successfully.', data };
+  }
+
+  private async classify(
+    db: Pick<Prisma.TransactionClient, 'materialBarcode'>,
+    rows: { rowNumber: number; tagNumber: string }[],
+  ) {
+    const tags = [...new Set(rows.map(({ tagNumber }) => tagNumber))];
+    const erp = new Map<string, string | null>();
+    const mapping = new Map<string, Set<string | null>>();
+    for (let i = 0; i < tags.length; i += BATCH_SIZE) {
+      const batch = tags.slice(i, i + BATCH_SIZE);
+      const masters = await db.materialBarcode.findMany({
+        where: { OR: [{ erpCode: { in: batch } }, { mappingBarcode: { in: batch } }] },
+        select: { erpCode: true, mappingBarcode: true, classification: true },
+      });
+      for (const master of masters) {
+        const classification = master.classification?.trim() || null;
+        erp.set(master.erpCode, classification);
+        if (master.mappingBarcode) {
+          const values = mapping.get(master.mappingBarcode) ?? new Set<string | null>();
+          values.add(classification);
+          mapping.set(master.mappingBarcode, values);
+        }
+      }
+    }
+    const errors: { rowNo: number; errors: string[] }[] = [];
+    const result = rows.map((row) => {
+      const matches = mapping.get(row.tagNumber);
+      let classification: string | null = null;
+      if (erp.has(row.tagNumber)) {
+        classification = erp.get(row.tagNumber) ?? null;
+      } else if (matches?.size === 1) {
+        classification = [...matches][0];
+      } else {
+        errors.push({
+          rowNo: row.rowNumber,
+          errors: [matches?.size
+            ? `Tag Number "${row.tagNumber}" matches Mapping Barcodes with different classifications.`
+            : `Invalid Tag Number "${row.tagNumber}". No ERP Code or Mapping Barcode match was found.`],
+        });
+      }
+      return { ...row, classification };
+    });
+    if (errors.length) {
+      throw new BadRequestException({
+        message: `${errors.length} Excel row(s) could not be matched to Material Barcode Master.`,
+        errors: errors.slice(0, 50),
+      });
+    }
+    return result;
+  }
+
+  async findAll({ search, status, createdAt, page, limit }: ListFilters) {
+    const contains = search?.trim().replace(/[\\%_]/g, '\\$&');
+    const scoped: Prisma.FourthAxisAuditWhereInput = { createdAt };
+    if (contains) {
+      const match = { contains, mode: 'insensitive' as const };
+      scoped.OR = [
+        { auditNo: match }, { auditName: match }, { operatorName: match }, { fileName: match },
+        { lines: { some: { tagNumber: match } } },
+      ];
+    }
+    const where = { ...scoped, status: toStatusFilter(status) };
+    const groupCounts = this.prisma.fourthAxisAudit.groupBy({ by: ['status'], where: scoped, _count: { _all: true } });
+    const [data, total, grouped] = await this.prisma.$transaction([
+      this.prisma.fourthAxisAudit.findMany({
+        where, skip: (page - 1) * limit, take: limit, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        include: { _count: { select: { lines: true } } },
+      }),
+      this.prisma.fourthAxisAudit.count({ where }),
+      groupCounts,
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const statusCounts = {
+      ASSIGNED: 0, IN_PROGRESS: 0, RECONCILIATION_PENDING: 0, CLOSED: 0,
+    };
+    for (const group of grouped) {
+      const status = AUDIT_STATUS_VALUES.find((value) => value === group.status);
+      if (status) statusCounts[status] = group._count._all;
+    }
+    return { data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }, statusCounts };
+  }
+}
