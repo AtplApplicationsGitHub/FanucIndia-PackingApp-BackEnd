@@ -1,5 +1,5 @@
 import { Controller, Delete, Get, Param, ParseEnumPipe, ParseIntPipe, Query, Req } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../auth/roles.decorator';
 import { AuthRequest } from '../auth/types/auth-request.type';
 import { AuditService } from './audit.service';
@@ -18,9 +18,13 @@ export class AuditController {
   @ApiOperation({
     summary: 'Operator dropdown, optionally filtered by granted audit module (id, name, email)',
   })
+  @ApiQuery({ name: 'includeIneligible', required: false, type: Boolean })
   @ApiResponse({ status: 200, description: 'List of operators' })
-  getOperators(@Query('auditType') auditType?: string) {
-    return this.auditService.getOperators(auditType);
+  getOperators(
+    @Query('auditType') auditType?: string,
+    @Query('includeIneligible') includeIneligible?: string,
+  ) {
+    return this.auditService.getOperators(auditType, includeIneligible === 'true');
   }
 
   @Get('statuses')

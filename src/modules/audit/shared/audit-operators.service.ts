@@ -14,7 +14,23 @@ export interface AuditOperator {
 export class AuditOperatorsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getOperators(auditType?: AuditType) {
+  async getOperators(auditType?: AuditType, includeIneligible = false) {
+    if (auditType && includeIneligible) {
+      const accessField = auditModuleAccessFields[auditType];
+      const users = await this.prisma.user.findMany({
+        where: { role: AUDIT_OPERATOR_ROLE },
+        select: { id: true, name: true, email: true, ...auditModuleAccessSelect },
+        orderBy: { name: 'asc' },
+      });
+      return {
+        message: 'Operators fetched successfully.',
+        count: users.length,
+        data: users.map(({ id, name, email, ...access }) => ({
+          id, name, email, hasModuleAccess: access[accessField],
+        })),
+      };
+    }
+
     const operators = await this.prisma.user.findMany({
       where: { role: AUDIT_OPERATOR_ROLE, ...(auditType && { [auditModuleAccessFields[auditType]]: true }) },
       select: { id: true, name: true, email: true },

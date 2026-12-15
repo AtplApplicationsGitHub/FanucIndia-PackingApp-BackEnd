@@ -82,11 +82,11 @@ export class AuditService {
     };
   }
 
-  getOperators(auditType?: string) {
+  getOperators(auditType?: string, includeIneligible = false) {
     if (auditType !== undefined && !AUDIT_TYPE_VALUES.some((type) => type === auditType)) {
       throw new BadRequestException('Invalid audit type.');
     }
-    return this.operators.getOperators(auditType as AuditType | undefined);
+    return this.operators.getOperators(auditType as AuditType | undefined, includeIneligible);
   }
 
   getStatuses() {
