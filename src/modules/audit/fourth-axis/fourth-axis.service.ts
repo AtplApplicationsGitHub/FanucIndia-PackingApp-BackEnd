@@ -4,6 +4,7 @@ import { PrismaService } from '../../../prisma.service';
 import { AuditOperatorsService } from '../shared/audit-operators.service';
 import { AUDIT_NO_REGISTRY, AUDIT_STATUS, AUDIT_STATUS_VALUES, AUDIT_TYPE, toStatusFilter } from '../shared/audit.constants';
 import { nextAuditNo } from '../shared/audit-number.util';
+import { getRfidTagLength } from '../shared/rfid-tag-length';
 import { ReleaseFourthAxisDto } from './fourth-axis.dto';
 import { readFourthAxisWorkbook } from './fourth-axis.excel';
 
@@ -52,6 +53,7 @@ export class FourthAxisService {
       });
       const audit = await tx.fourthAxisAudit.create({
         data: {
+          rfidTagLength: await getRfidTagLength(tx),
           auditNo, auditName: dto.auditName, fileName: upload.fileName,
           operatorId: operator.id, operatorName: operator.name,
           createdById: userId, createdByName: userName,

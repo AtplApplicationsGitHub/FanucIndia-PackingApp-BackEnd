@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { CreateRfidTagDto, RfidTagImportDto, RfidTagPageDto, RfidTagQueryDto } from './rfid-tag-print.dto';
 import { readRfidWorkbook, RFID_DEFAULT_HEADERS, RFID_HEADER_KEYS } from './rfid-tag-print.excel';
+import { getRfidTagLength } from '../shared/rfid-tag-length';
 
 const tableFields = {
   id: true, displayText: true, tagNumber: true, printedBy: true, printedAt: true,
@@ -40,11 +41,12 @@ export class RfidTagPrintService {
     return { data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
   }
 
-  create(dto: CreateRfidTagDto, createdBy: string) {
+  async create(dto: CreateRfidTagDto, createdBy: string) {
+    const length = await getRfidTagLength(this.prisma);
     return this.prisma.rfidTagPrintRow.create({
       data: {
         displayText: dto.displayText?.trim().replaceAll('\0', '') || null,
-        tagNumber: this.tagNumber(dto.tagNumber),
+        tagNumber: this.tagNumber(dto.tagNumber, length),
         createdBy,
       },
     });
@@ -83,9 +85,10 @@ export class RfidTagPrintService {
     }
 
     const { rows } = await readRfidWorkbook(buffer);
+    const length = await getRfidTagLength(this.prisma);
     const data = rows.map(({ rowNumber, values }) => ({
       displayText: values[dto.displayTextColumn - 1].replaceAll('\0', '') || null,
-      tagNumber: this.tagNumber(values[dto.tagNumberColumn - 1], rowNumber),
+      tagNumber: this.tagNumber(values[dto.tagNumberColumn - 1], length, rowNumber),
       createdBy,
     }));
     const inserted = await this.prisma.rfidTagPrintRow.createManyAndReturn({ data, select: { id: true } });
@@ -111,12 +114,12 @@ export class RfidTagPrintService {
     return { data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
   }
 
-  private tagNumber(value: string, rowNumber?: number) {
+  private tagNumber(value: string, length: number, rowNumber?: number) {
     const tag = value.trim();
     const location = rowNumber === undefined ? '' : ' on Excel row ' + rowNumber;
     if (!tag) throw new BadRequestException('Tag Number is required' + location + '.');
-    if (tag.includes('\0') || Array.from(tag).length > 24) {
-      throw new BadRequestException('Tag Number must fit the 24-character RFID field' + location + '.');
+    if (tag.includes('\0') || Array.from(tag).length > length) {
+      throw new BadRequestException(`Tag Number must fit the ${length}-character RFID field` + location + '.');
     }
     return tag;
   }

@@ -1,4 +1,5 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { DEFAULT_RFID_TAG_LENGTH, paddedRfidValue } from '../shared/rfid-tag-length';
 
 export const RFID_PREVIEW_MARKER = 'RFID_TAG_PRINT_PREVIEW_ONLY';
 
@@ -12,7 +13,7 @@ function field(value: string) {
   ).join('');
 }
 
-export function renderRfidPrn(template: string, rows: readonly LabelFields[]) {
+export function renderRfidPrn(template: string, rows: readonly LabelFields[], length = DEFAULT_RFID_TAG_LENGTH) {
   const format = template.replace(/^\uFEFF/, '').trim();
   const preview = format.includes(RFID_PREVIEW_MARKER);
   const fields = format.split(/\^FS/);
@@ -32,14 +33,14 @@ export function renderRfidPrn(template: string, rows: readonly LabelFields[]) {
     throw new ServiceUnavailableException('The RFID PRN must define one label with the three required field placeholders and quantity 1.');
   }
   return rows.map(({ displayText, tagNumber }) => {
-    const characters = Array.from(tagNumber);
-    if (characters.length > 24) {
-      throw new BadRequestException('Tag Number must fit in the 24-character RFID field.');
+    const padded = paddedRfidValue(tagNumber, length);
+    if (padded === null) {
+      throw new BadRequestException(`Tag Number must fit in the ${length}-character RFID field.`);
     }
     const values: Record<string, string> = {
       displayText: field(displayText ?? ''),
       tagNumber: field(tagNumber),
-      rfidTagNumber: field('0'.repeat(24 - characters.length) + tagNumber),
+      rfidTagNumber: field(padded),
     };
     return format.replace(/@@(\w+)@@/g, (_, token: string) => values[token]);
   }).join('\n') + '\n';

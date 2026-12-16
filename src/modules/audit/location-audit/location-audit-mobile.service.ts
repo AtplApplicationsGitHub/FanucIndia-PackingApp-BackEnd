@@ -5,7 +5,14 @@ import { AUDIT_OPERATOR_OPEN_STATUSES, AUDIT_STATUS, AuditStatus } from '../shar
 import { assertAuditDownloadOwner, auditDownloadedElsewhere } from '../shared/audit-download-owner';
 import { classifyLocationReads } from './location-audit-scan';
 
-const auditFields = { id: true, auditNo: true, auditName: true, plantCode: true, status: true, createdAt: true } as const;
+const auditFields = { id: true, auditNo: true, auditName: true, plantCode: true, status: true, createdAt: true, rfidTagLength: true } as const;
+
+function normalizedManualCodes(codes: string[], manual: string[] = []) {
+  const normalized = [...new Set(manual.map(code => code.trim().toUpperCase()))].sort();
+  const all = new Set(codes);
+  if (normalized.some(code => !all.has(code))) throw new BadRequestException('Manual codes must be included in the submitted codes.');
+  return normalized;
+}
 
 export function foreignLocationAuditBin(operatorId: number, ownerId: string | null): Prisma.LocationAuditBinWhereInput {
   return {
@@ -136,9 +143,10 @@ export class LocationAuditMobileService {
     id: number,
     operatorId: number,
     ownerId: string | null,
-    input: { masterBarcode: string; submissionId: string; codes: string[] },
+    input: { masterBarcode: string; submissionId: string; codes: string[]; manualCodes?: string[] },
   ) {
     const codes = [...new Set(input.codes.map((code) => code.trim().toUpperCase()))].sort();
+    const manualCodes = normalizedManualCodes(codes, input.manualCodes);
     const data = await this.prisma.$transaction(async (tx) => {
       const audit = await this.lockAudit(tx, id);
       const bins = await tx.locationAuditBin.findMany({
@@ -151,8 +159,9 @@ export class LocationAuditMobileService {
 
       const submitted = bins.filter((bin) => bin.uploadedAt && bin.submissionId === input.submissionId);
       if (submitted.length) {
-        const saved = submitted[0].scanResult as { rackSubmissionCodes?: string[] } | null;
-        if (JSON.stringify(saved?.rackSubmissionCodes) !== JSON.stringify(codes)) {
+        const saved = submitted[0].scanResult as { rackSubmissionCodes?: string[]; manualCodes?: string[] } | null;
+        if (JSON.stringify(saved?.rackSubmissionCodes) !== JSON.stringify(codes) ||
+            JSON.stringify(saved?.manualCodes ?? []) !== JSON.stringify(manualCodes)) {
           throw new ConflictException('This submission ID has already been used.');
         }
         return {
@@ -168,7 +177,7 @@ export class LocationAuditMobileService {
         throw new ConflictException('Download the assigned rack before submitting.');
       }
 
-      const result = classifyLocationReads(bins.flatMap((bin) => bin.expectedOrders), codes);
+      const result = classifyLocationReads(bins.flatMap((bin) => bin.expectedOrders), codes, audit.rfidTagLength, manualCodes);
       const missing = new Set(result.missingOrderIds);
       const readsByOrder = new Map<number, typeof result.reads>();
       const unknown: typeof result.reads = [];
@@ -198,7 +207,7 @@ export class LocationAuditMobileService {
             submissionId: input.submissionId,
             scanResult: {
               ...scanResult,
-              ...(first ? { rackSubmissionCodes: codes } : {}),
+              ...(first ? { rackSubmissionCodes: codes, manualCodes } : {}),
             },
           },
         });
@@ -217,9 +226,10 @@ export class LocationAuditMobileService {
     binId: number,
     operatorId: number,
     ownerId: string | null,
-    input: { masterBarcode: string; submissionId: string; codes: string[] },
+    input: { masterBarcode: string; submissionId: string; codes: string[]; manualCodes?: string[] },
   ) {
     const codes = [...new Set(input.codes.map((code) => code.trim().toUpperCase()))];
+    const manualCodes = normalizedManualCodes(codes, input.manualCodes);
     const data = await this.prisma.$transaction(async (tx) => {
       const audit = await this.lockAudit(tx, id);
       const bin = await tx.locationAuditBin.findFirst({
@@ -230,12 +240,13 @@ export class LocationAuditMobileService {
       if (bin.operatorId !== operatorId) throw new ForbiddenException('This bin is not assigned to you.');
       assertAuditDownloadOwner(bin.downloadOwnerId, ownerId);
       if (bin.masterBarcode !== input.masterBarcode) throw new BadRequestException('Master barcode does not match this bin.');
-      const result = classifyLocationReads(bin.expectedOrders, codes);
+      const result = classifyLocationReads(bin.expectedOrders, codes, audit.rfidTagLength, manualCodes);
 
       if (bin.uploadedAt) {
-        const saved = bin.scanResult as { reads?: { code: string }[] } | null;
+          const saved = bin.scanResult as { reads?: { code: string }[]; manualCodes?: string[] } | null;
         if (bin.submissionId !== input.submissionId ||
-            JSON.stringify(saved?.reads?.map((read) => read.code)) !== JSON.stringify(codes)) {
+             JSON.stringify(saved?.reads?.map((read) => read.code)) !== JSON.stringify(codes) ||
+             JSON.stringify(saved?.manualCodes ?? []) !== JSON.stringify(manualCodes)) {
           throw new ConflictException('This bin has already been submitted.');
         }
         return { binId, uploadedAt: bin.uploadedAt, auditStatus: audit.status };
@@ -246,7 +257,7 @@ export class LocationAuditMobileService {
       const uploadedAt = new Date();
       await tx.locationAuditBin.update({
         where: { id: binId },
-        data: { uploadedAt, submissionId: input.submissionId, scanResult: result },
+        data: { uploadedAt, submissionId: input.submissionId, scanResult: { ...result, manualCodes } },
       });
       const remaining = await tx.locationAuditBin.count({ where: { auditId: id, uploadedAt: null } });
       const auditStatus = remaining ? AUDIT_STATUS.IN_PROGRESS : AUDIT_STATUS.RECONCILIATION_PENDING;
@@ -258,8 +269,8 @@ export class LocationAuditMobileService {
 
   private async lockAudit(tx: Prisma.TransactionClient, id: number) {
     // Serialize downloads and submissions with admin deletion and with other operators.
-    const [audit] = await tx.$queryRaw<{ status: string }[]>`
-      SELECT "status" FROM "LocationAudit" WHERE "id" = ${id} FOR UPDATE
+    const [audit] = await tx.$queryRaw<{ status: string; rfidTagLength: number }[]>`
+      SELECT "status", "rfidTagLength" FROM "LocationAudit" WHERE "id" = ${id} FOR UPDATE
     `;
     if (!audit) throw new NotFoundException('Location Audit was not found.');
     return audit;

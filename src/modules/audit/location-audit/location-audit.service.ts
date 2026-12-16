@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { nextAuditNo } from '../shared/audit-number.util';
+import { getRfidTagLength } from '../shared/rfid-tag-length';
 import { AuditOperatorsService } from '../shared/audit-operators.service';
 import { AUDIT_NO_REGISTRY, AUDIT_STATUS, AUDIT_STATUS_VALUES, AUDIT_TYPE, AuditStatus } from '../shared/audit.constants';
 import { CreateLocationAuditDto, PreviewLocationAuditDto } from './location-audit.dto';
@@ -115,6 +116,7 @@ export class LocationAuditService {
       });
       const audit = await tx.locationAudit.create({
         data: {
+          rfidTagLength: await getRfidTagLength(tx),
           auditNo,
           auditName: dto.auditName,
           plantCode: dto.plantCode,

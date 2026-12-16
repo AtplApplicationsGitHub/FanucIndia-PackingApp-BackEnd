@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { AUDIT_OPERATOR_OPEN_STATUSES, AUDIT_STATUS } from '../shared/audit.constants';
 import { assertAuditDownloadOwner } from '../shared/audit-download-owner';
-import { classifyFourthAxisReads, FOURTH_AXIS_RFID_TAG_LENGTH } from './fourth-axis-scan';
+import { classifyFourthAxisReads } from './fourth-axis-scan';
 
 export function fourthAxisVisibility(operatorId: number, ownerId: string | null): Prisma.FourthAxisAuditWhereInput {
   return {
@@ -47,7 +47,7 @@ export class FourthAxisMobileService {
       }
       const { auditNo, auditName, status, createdAt, lines } = audit;
       const classifications = [...new Set(lines.flatMap(({ classification }) => classification ? [classification] : []))].sort();
-      return { id, auditNo, auditName, status, createdAt, lines, classifications, rfidTagLength: FOURTH_AXIS_RFID_TAG_LENGTH };
+      return { id, auditNo, auditName, status, createdAt, lines, classifications, rfidTagLength: audit.rfidTagLength };
     });
     return { data };
   }
@@ -64,7 +64,7 @@ export class FourthAxisMobileService {
       assertAuditDownloadOwner(audit.downloadOwnerId, device);
       if (audit.downloadOwnerId !== device) throw new ConflictException('Download the audit on this device before syncing.');
 
-      const result = classifyFourthAxisReads(audit.lines, codes);
+      const result = classifyFourthAxisReads(audit.lines, codes, audit.rfidTagLength);
       if (audit.submissionId === submissionId && audit.uploadedAt && audit.scanResult) {
         const prior = audit.scanResult as { codes?: string[] };
         if (JSON.stringify(prior.codes) !== JSON.stringify(result.codes)) {

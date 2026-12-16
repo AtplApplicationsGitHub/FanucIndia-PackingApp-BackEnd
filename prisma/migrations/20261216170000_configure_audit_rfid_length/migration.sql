@@ -1,0 +1,6 @@
+INSERT INTO "SystemConfig" ("key", "value", "updatedAt")
+VALUES ('RFID_TAG_LENGTH', '24', CURRENT_TIMESTAMP)
+ON CONFLICT ("key") DO NOTHING;
+
+ALTER TABLE "LocationAudit" ADD COLUMN "rfidTagLength" INTEGER NOT NULL DEFAULT 24;
+ALTER TABLE "FourthAxisAudit" ADD COLUMN "rfidTagLength" INTEGER NOT NULL DEFAULT 24;

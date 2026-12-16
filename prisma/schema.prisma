@@ -1098,6 +1098,7 @@ model LocationRack {
 }
 
 model LocationAudit {
+  rfidTagLength Int @default(24)
   id            Int                @id @default(autoincrement())
   auditNo       String             @unique @db.VarChar(40)
   auditName     String             @db.VarChar(255)
@@ -1188,6 +1189,7 @@ model RfidTagPrintLog {
 }
 
 model FourthAxisAudit {
+  rfidTagLength Int @default(24)
   id            Int                  @id @default(autoincrement())
   auditNo       String               @unique @db.VarChar(40)
   auditName     String               @db.VarChar(255)

@@ -2,7 +2,7 @@ import { RequireAuditModule } from '../shared/audit-module-access.guard';
 import { AUDIT_TYPE } from '../shared/audit.constants';
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { IsArray, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { IsArray, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import { AuthRequest } from '../../auth/types/auth-request.type';
 import { Roles } from '../../auth/roles.decorator';
 import { readAuditDownloadOwner } from '../shared/audit-download-owner';
@@ -24,6 +24,13 @@ class SubmitLocationBinDto {
   @MaxLength(255, { each: true })
   @Matches(/^[^\x00-\x1f\x7f]*\S[^\x00-\x1f\x7f]*$/, { each: true })
   codes!: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @MaxLength(255, { each: true })
+  @Matches(/^[^\x00-\x1f\x7f]*\S[^\x00-\x1f\x7f]*$/, { each: true })
+  manualCodes?: string[];
 }
 
 @ApiTags('Location Audit - Handheld')

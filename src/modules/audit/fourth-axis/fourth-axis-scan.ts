@@ -1,4 +1,4 @@
-export const FOURTH_AXIS_RFID_TAG_LENGTH = 24;
+import { DEFAULT_RFID_TAG_LENGTH, paddedRfidValue } from '../shared/rfid-tag-length';
 
 type ExpectedTag = { id: number; tagNumber: string };
 type ScanRead = { code: string; matchedLineIds: number[]; status: 'FOUND' | 'UNKNOWN' };
@@ -13,13 +13,13 @@ function decodeEpc(code: string) {
   return /^[ -~]+$/.test(decoded) ? decoded.toUpperCase() : '';
 }
 
-export function classifyFourthAxisReads(expected: ExpectedTag[], submitted: string[]) {
+export function classifyFourthAxisReads(expected: ExpectedTag[], submitted: string[], length = DEFAULT_RFID_TAG_LENGTH) {
   const codes = [...new Set(submitted.map(normalizeFourthAxisCode))].sort();
   const index = new Map<string, Map<string, number[]>>();
   for (const row of expected) {
     const tag = normalizeFourthAxisCode(row.tagNumber);
-    const aliases = new Set([tag, tag.padStart(FOURTH_AXIS_RFID_TAG_LENGTH, '0')]);
-    for (const alias of aliases) {
+    const alias = paddedRfidValue(tag, length);
+    if (alias !== null) {
       const matches = index.get(alias) ?? new Map<string, number[]>();
       const ids = matches.get(tag) ?? [];
       ids.push(row.id);

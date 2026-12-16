@@ -1,15 +1,25 @@
+import { DEFAULT_RFID_TAG_LENGTH, paddedRfidValue } from '../shared/rfid-tag-length';
+
 type ExpectedOrder = { id: number; soNo: string; ydNumber: string | null };
 
-export function classifyLocationReads(orders: ExpectedOrder[], codes: string[]) {
+export function classifyLocationReads(orders: ExpectedOrder[], codes: string[], length = DEFAULT_RFID_TAG_LENGTH, manualCodes: readonly string[] = []) {
   const byCode = new Map<string, Set<number>>();
+  const manualIndex = new Map<string, Set<number>>();
+  const manual = new Set(manualCodes);
+  const add = (index: Map<string, Set<number>>, key: string, id: number) => {
+    const ids = index.get(key) ?? new Set<number>();
+    ids.add(id);
+    index.set(key, ids);
+  };
   for (const order of orders) {
     const candidates = [order.soNo];
     if (order.ydNumber) candidates.push(order.ydNumber, `${order.soNo}|${order.ydNumber}`);
     for (const candidate of candidates) {
       const key = candidate.trim().toUpperCase();
-      const ids = byCode.get(key);
-      if (ids) ids.add(order.id);
-      else byCode.set(key, new Set([order.id]));
+      if (!key) continue;
+      add(manualIndex, key, order.id);
+      const padded = paddedRfidValue(key, length);
+      if (padded !== null) add(byCode, padded, order.id);
     }
   }
   const matched = new Set<number>();
@@ -18,6 +28,9 @@ export function classifyLocationReads(orders: ExpectedOrder[], codes: string[]) 
       ? Buffer.from(code, 'hex').toString('latin1').replace(/\0+$/, '').trim()
       : '';
     const ids = new Set(byCode.get(code));
+    if (manual.has(code)) {
+      for (const id of manualIndex.get(code) ?? []) ids.add(id);
+    }
     if (/^[\x20-\x7e]+$/.test(decoded)) {
       for (const id of byCode.get(decoded.toUpperCase()) ?? []) ids.add(id);
     }
