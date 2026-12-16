@@ -14,6 +14,7 @@ import {
   ApiBearerAuth,
   ApiOperation,
   ApiParam,
+  ApiProduces,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
@@ -43,7 +44,7 @@ export class ReconciliationController {
   @Get(':auditType/:id')
   @ApiOperation({
     summary:
-      'Audit reconciliation summary for BOM, Cycle Count, and Location Audit.',
+      'Audit reconciliation summary for BOM, Cycle Count, Location and 4th Axis (FREE_STOCK).',
   })
   @ApiParam({
     name: 'auditType',
@@ -69,7 +70,7 @@ export class ReconciliationController {
   @ApiOperation({
     summary:
       'Audit lines for the Discrepancy table, filtered and paged on the server (search, storage bin, category, status). ' +
-      'In-progress Location Audits show uploaded scan evidence. Review is enabled once every bin is uploaded.',
+      'In-progress Location Audits show uploaded scan evidence. 4th Axis also supports classification, emptyClassification and UNKNOWN. Review is enabled after submission.',
   })
   @ApiParam({
     name: 'auditType',
@@ -91,6 +92,22 @@ export class ReconciliationController {
   @ApiOperation({ summary: 'Download the submitted Location Audit scan evidence and reconciliation report' })
   async locationReport(@Param('id', ParseIntPipe) id: number) {
     const { buffer, fileName } = await this.reconciliationService.locationReport(id);
+    return new StreamableFile(buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="${fileName}"`,
+      length: buffer.length,
+    });
+  }
+
+  @Get('FREE_STOCK/:id/report')
+  @ApiOperation({ summary: 'Download the 4th Axis Audit scan and reconciliation Excel report' })
+  @ApiParam({ name: 'id', type: Number })
+  @ApiProduces('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  @ApiResponse({ status: 200, description: 'Excel report', schema: { type: 'string', format: 'binary' } })
+  @ApiResponse({ status: 404, description: 'Audit not found' })
+  @ApiResponse({ status: 409, description: 'Audit scan results have not been submitted or are incomplete' })
+  async fourthAxisReport(@Param('id', ParseIntPipe) id: number) {
+    const { buffer, fileName } = await this.reconciliationService.fourthAxisReport(id);
     return new StreamableFile(buffer, {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       disposition: `attachment; filename="${fileName}"`,

@@ -1206,6 +1206,9 @@ model FourthAxisAudit {
   uploadedAt   DateTime?             @db.Timestamptz(3)
   submissionId String?              @db.Uuid
   scanResult   Json?
+  reconciliationReviews Json @default("{}")
+  closedAt DateTime? @db.Timestamptz(3)
+  closedByName String? @db.VarChar(255)
 
   @@index([status, createdAt])
   @@index([operatorId, status])

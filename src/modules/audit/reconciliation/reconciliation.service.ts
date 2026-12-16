@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { AUDIT_TYPE, AUDIT_TYPE_VALUES } from '../shared/audit.constants';
 import { LocationAuditReconciliationService } from './location-audit-reconciliation.service';
+import { FourthAxisReconciliationService } from './fourth-axis-reconciliation.service';
 import { LOCATION_RECON_CATEGORIES } from './location-audit-reconciliation-evidence';
 import {
   BomReconciliationService,
@@ -26,6 +27,7 @@ export class ReconciliationService {
     private readonly bomReconciliationService: BomReconciliationService,
     private readonly cycleCountReconciliationService: CycleCountReconciliationService,
     private readonly locationAudits: LocationAuditReconciliationService,
+    private readonly fourthAxisAudits: FourthAxisReconciliationService,
   ) {}
 
   private getService(auditType: string) {
@@ -46,6 +48,10 @@ export class ReconciliationService {
 
     if (auditType === AUDIT_TYPE.LOCATION_AUDIT) {
       return this.locationAudits;
+    }
+
+    if (auditType === AUDIT_TYPE.FREE_STOCK) {
+      return this.fourthAxisAudits;
     }
 
     throw new NotImplementedException({
@@ -75,11 +81,19 @@ export class ReconciliationService {
         LOCATION_RECON_CATEGORIES.some((category) => category === query.category)) {
       throw new BadRequestException('This scan category is specific to Location Audit.');
     }
+    if (auditType !== AUDIT_TYPE.FREE_STOCK &&
+        (query.category === 'UNKNOWN' || query.classification !== undefined || query.emptyClassification !== undefined)) {
+      throw new BadRequestException('These scan filters are specific to 4th Axis Audit.');
+    }
     return service.lines(id, query);
   }
 
   locationReport(id: number) {
     return this.locationAudits.report(id);
+  }
+
+  fourthAxisReport(id: number) {
+    return this.fourthAxisAudits.report(id);
   }
 
   review(

@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import {
   RECON_CATEGORY,
   RECON_CATEGORY_VALUES,
@@ -11,7 +11,7 @@ import {
 } from '../../bom-completeness/bom-reconciliation.service';
 import { LOCATION_RECON_CATEGORIES } from '../location-audit-reconciliation-evidence';
 
-const CATEGORIES = [...RECON_CATEGORY_VALUES, ...LOCATION_RECON_CATEGORIES];
+const CATEGORIES = [...RECON_CATEGORY_VALUES, ...LOCATION_RECON_CATEGORIES, 'UNKNOWN'];
 
 const trimOrUndefined = ({ value }: { value: unknown }) =>
   value === undefined || value === null || String(value).trim() === ''
@@ -32,6 +32,19 @@ export class QueryReconciliationLinesDto {
   @IsString()
   @MaxLength(100)
   storageBin?: string;
+
+  @ApiPropertyOptional({ description: '4th Axis only: exact classification value', example: 'Motor' })
+  @Transform(trimOrUndefined)
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  classification?: string;
+
+  @ApiPropertyOptional({ description: '4th Axis only: show expected tags with no classification', type: Boolean })
+  @Transform(({ value }) => value === 'true' ? true : value === 'false' ? false : value)
+  @IsOptional()
+  @IsBoolean()
+  emptyClassification?: boolean;
 
   @ApiPropertyOptional({
     description:
