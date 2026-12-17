@@ -45,6 +45,47 @@ export class DispatchService {
     return user?.email || 'System';
   }
 
+  private async updatePaidSalesOrders(
+    tx: Prisma.TransactionClient,
+    salesOrderIds: number[],
+    data: Prisma.SalesOrderUpdateManyArgs['data'],
+  ) {
+    // Check payment in the same write that marks the SO as dispatched.
+    // A concurrent payment change cannot bypass this condition.
+    const updated = await tx.salesOrder.updateMany({
+      where: { id: { in: salesOrderIds }, paymentClearance: true },
+      data,
+    });
+
+    if (updated.count === salesOrderIds.length) return;
+
+    const orders = await tx.salesOrder.findMany({
+      where: { id: { in: salesOrderIds } },
+      select: { id: true, saleOrderNumber: true, paymentClearance: true },
+    });
+
+    const unpaidOrder = orders.find((order) => !order.paymentClearance);
+    if (unpaidOrder) {
+      throw new BadRequestException({
+        code: 'PAYMENT_NOT_CLEARED',
+        message: `SO #${unpaidOrder.saleOrderNumber}: Payment is not cleared. You cannot dispatch this SO.`,
+      });
+    }
+
+    if (orders.length !== salesOrderIds.length) {
+      throw new BadRequestException(
+        'One or more specified Sale Orders could not be found.',
+      );
+    }
+
+    // Payment may have changed again after the conditional update failed.
+    // Reject the operation and let the operator retry against current data.
+    throw new BadRequestException({
+      code: 'PAYMENT_NOT_CLEARED',
+      message: `Payment clearance changed for SO #${orders.map((order) => order.saleOrderNumber).join(', ')}. Please scan again.`,
+    });
+  }
+
   private getTodayRange() {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
@@ -235,6 +276,27 @@ export class DispatchService {
         }
       }
 
+      // Validate and lock all requested SOs before creating a dispatch or
+      // uploading files. A failed payment check rolls back the entire batch.
+      const salesOrders = salesOrderIds?.length
+        ? await tx.salesOrder.findMany({
+            where: { id: { in: salesOrderIds } },
+          })
+        : [];
+
+      if (salesOrderIds?.length) {
+        if (salesOrders.length !== salesOrderIds.length) {
+          throw new BadRequestException(
+            'One or more specified Sale Orders could not be found.',
+          );
+        }
+
+        await this.updatePaidSalesOrders(tx, salesOrderIds, {
+          status: 'Dispatched',
+          fgLocation: Prisma.DbNull,
+        });
+      }
+
       const newDispatch = await tx.dispatch.create({
         data: {
           transporterId:
@@ -282,16 +344,6 @@ export class DispatchService {
           salesOrderId: number;
         }[] = [];
 
-        const salesOrders = await tx.salesOrder.findMany({
-          where: { id: { in: salesOrderIds } },
-        });
-
-        if (salesOrders.length !== salesOrderIds.length) {
-          throw new BadRequestException(
-            `One or more specified Sale Orders could not be found.`,
-          );
-        }
-
         for (const salesOrder of salesOrders) {
           dispatchSoData.push({
             dispatchId: newDispatch.id,
@@ -302,16 +354,6 @@ export class DispatchService {
 
         await tx.dispatch_SO.createMany({
           data: dispatchSoData,
-        });
-
-        await tx.salesOrder.updateMany({
-          where: {
-            id: { in: salesOrderIds },
-          },
-          data: {
-            status: 'Dispatched',
-            fgLocation: Prisma.DbNull,
-          },
         });
 
         for (const salesOrder of salesOrders) {
@@ -483,6 +525,14 @@ export class DispatchService {
         );
       }
 
+      await this.updatePaidSalesOrders(tx, [salesOrder.id], {
+        assignedUserId: null,
+        status: 'Dispatched',
+        fgLocation: Prisma.DbNull,
+        UpdatedBy: userName,
+        UpdatedDate: new Date(),
+      });
+
       const createdLink = await tx.dispatch_SO.create({
         data: {
           dispatchId,
@@ -494,17 +544,6 @@ export class DispatchService {
       await tx.dispatch.update({
         where: { id: dispatchId },
         data: {
-          UpdatedDate: new Date(),
-        },
-      });
-
-      await tx.salesOrder.update({
-        where: { id: salesOrder.id },
-        data: {
-          assignedUserId: null,
-          status: 'Dispatched',
-          fgLocation: Prisma.DbNull,
-          UpdatedBy: userName,
           UpdatedDate: new Date(),
         },
       });
@@ -1286,6 +1325,14 @@ export class DispatchService {
 
     return this.prisma.$transaction(async (tx) => {
       try {
+        await this.updatePaidSalesOrders(tx, [salesOrder.id], {
+          assignedUserId: null,
+          status: 'Dispatched',
+          fgLocation: Prisma.DbNull,
+          UpdatedBy: userName,
+          UpdatedDate: new Date(),
+        });
+
         const newDispatchSO = await tx.dispatch_SO.create({
           data: {
             dispatchId,
@@ -1297,17 +1344,6 @@ export class DispatchService {
         await tx.dispatch.update({
           where: { id: dispatchId },
           data: {
-            UpdatedDate: new Date(),
-          },
-        });
-
-        await tx.salesOrder.update({
-          where: { id: salesOrder.id },
-          data: {
-            assignedUserId: null,
-            status: 'Dispatched',
-            fgLocation: Prisma.DbNull,
-            UpdatedBy: userName,
             UpdatedDate: new Date(),
           },
         });
