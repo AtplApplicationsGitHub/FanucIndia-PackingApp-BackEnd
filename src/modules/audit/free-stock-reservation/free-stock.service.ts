@@ -26,7 +26,10 @@ import {
 } from './free-stock-excel';
 import { FreeStockColumnConfigService } from './free-stock-column-config.service';
 import { planStockSnapshot } from './free-stock-snapshot';
-import { allocateStock, type StockAllocationRequest } from './free-stock-allocation';
+import {
+  allocateStock,
+  type StockAllocationRequest,
+} from './free-stock-allocation';
 
 import { FreeStockPreviewActivityService } from './free-stock-preview-activity.service';
 
@@ -339,7 +342,11 @@ export class FreeStockService {
         });
         const closed = await tx.freeStockItem.updateMany({
           where: missing,
-          data: { status: 'CLOSED', closedAt: now, closedByUploadId: upload.id },
+          data: {
+            status: 'CLOSED',
+            closedAt: now,
+            closedByUploadId: upload.id,
+          },
         });
         const saved = await tx.freeStockUpload.update({
           where: { id: upload.id },
@@ -703,7 +710,7 @@ export class FreeStockService {
             ? { gte: start(90), lt: start(30) }
             : { lt: start(90) };
     }
-    const { total, pageGroups, latestBySo, stockBySo } =
+    const { total, totalRequiredQty, pageGroups, latestBySo, stockBySo } =
       await this.prisma.$transaction(
         async (tx) => {
           const groups = await tx.freeStockReservation.groupBy({
@@ -777,6 +784,14 @@ export class FreeStockService {
           }
           return {
             total: groups.length,
+
+            totalRequiredQty: groups
+              .reduce(
+                (sum, group) => sum.plus(group._sum.reservedQty ?? 0),
+                new Prisma.Decimal(0),
+              )
+              .toFixed(),
+
             pageGroups,
             latestBySo: new Map(
               latest.map((request) => [request.soNumber, request]),
@@ -789,6 +804,7 @@ export class FreeStockService {
 
     return {
       distinctSoCount: total,
+      totalRequiredQty,
 
       data: pageGroups.map((group) => {
         const latest = latestBySo.get(group.soNumber);
@@ -1269,11 +1285,19 @@ export class FreeStockService {
     );
   }
 
-  private selectedReservationLines(dto: SelectedFreeStockDto): StockAllocationRequest[] {
+  private selectedReservationLines(
+    dto: SelectedFreeStockDto,
+  ): StockAllocationRequest[] {
     return normalizeReservationLines(dto.lines).map((line, index) => {
       const { stockItemId } = dto.lines[index];
-      if (!Number.isInteger(stockItemId) || stockItemId < 1 || stockItemId > 2147483647) {
-        throw new BadRequestException('Select a valid stock row for each manual reservation.');
+      if (
+        !Number.isInteger(stockItemId) ||
+        stockItemId < 1 ||
+        stockItemId > 2147483647
+      ) {
+        throw new BadRequestException(
+          'Select a valid stock row for each manual reservation.',
+        );
       }
       return { ...line, stockItemId };
     });
@@ -1336,7 +1360,13 @@ export class FreeStockService {
     tx: Prisma.TransactionClient,
     lines: StockAllocationRequest[],
   ) {
-    const ids = [...new Set(lines.flatMap(({ stockItemId }) => stockItemId === undefined ? [] : [stockItemId]))];
+    const ids = [
+      ...new Set(
+        lines.flatMap(({ stockItemId }) =>
+          stockItemId === undefined ? [] : [stockItemId],
+        ),
+      ),
+    ];
     const codes = [...new Set(lines.map((line) => line.materialCode))];
     const items = await tx.freeStockItem.findMany({
       where: {
