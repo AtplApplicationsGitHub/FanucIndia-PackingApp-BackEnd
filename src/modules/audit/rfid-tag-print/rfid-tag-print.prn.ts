@@ -1,9 +1,8 @@
-import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
-import { DEFAULT_RFID_TAG_LENGTH, paddedRfidValue } from '../shared/rfid-tag-length';
+import { ServiceUnavailableException } from '@nestjs/common';
 
 export const RFID_PREVIEW_MARKER = 'RFID_TAG_PRINT_PREVIEW_ONLY';
 
-type LabelFields = { displayText: string | null; tagNumber: string };
+type LabelFields = { displayText: string | null; tagNumber: string; paddedTagNumber: string };
 
 function field(value: string) {
   return Array.from(Buffer.from(value, 'utf8'), (byte) =>
@@ -13,7 +12,7 @@ function field(value: string) {
   ).join('');
 }
 
-export function renderRfidPrn(template: string, rows: readonly LabelFields[], length = DEFAULT_RFID_TAG_LENGTH) {
+export function renderRfidPrn(template: string, rows: readonly LabelFields[]) {
   const format = template.replace(/^\uFEFF/, '').trim();
   const preview = format.includes(RFID_PREVIEW_MARKER);
   const fields = format.split(/\^FS/);
@@ -32,15 +31,11 @@ export function renderRfidPrn(template: string, rows: readonly LabelFields[], le
   ) {
     throw new ServiceUnavailableException('The RFID PRN must define one label with the three required field placeholders and quantity 1.');
   }
-  return rows.map(({ displayText, tagNumber }) => {
-    const padded = paddedRfidValue(tagNumber, length);
-    if (padded === null) {
-      throw new BadRequestException(`Tag Number must fit in the ${length}-character RFID field.`);
-    }
+  return rows.map(({ displayText, tagNumber, paddedTagNumber }) => {
     const values: Record<string, string> = {
       displayText: field(displayText ?? ''),
       tagNumber: field(tagNumber),
-      rfidTagNumber: field(padded),
+      rfidTagNumber: field(paddedTagNumber),
     };
     return format.replace(/@@(\w+)@@/g, (_, token: string) => values[token]);
   }).join('\n') + '\n';

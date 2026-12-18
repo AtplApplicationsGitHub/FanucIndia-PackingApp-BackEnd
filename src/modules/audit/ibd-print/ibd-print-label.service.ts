@@ -11,7 +11,7 @@ import { posix } from 'node:path';
 import { PrismaService } from '../../../prisma.service';
 import { SftpService } from '../../sftp/sftp.service';
 import { IbdLanPrintDto, IbdPrnPreviewDto } from './ibd-print.dto';
-import { renderIbdPrn } from './ibd-print-prn';
+import { encodeIbdPrn, renderIbdPrn } from './ibd-print-prn';
 import { IbdPrintService, type IbdPrintLog } from './ibd-print.service';
 const PRINTER_PORT = 9100;
 const PRINTER_TIMEOUT_MS = 5000;
@@ -33,7 +33,7 @@ export class IbdPrintLabelService {
   ) {}
 
   async preview(uploadId: number, dto: IbdPrnPreviewDto = {}) {
-    const { rowIds: _rowIds, ...job } = await this.buildJob(uploadId, dto);
+    const { rowIds: _rowIds, payload: _payload, ...job } = await this.buildJob(uploadId, dto);
 
     return job;
   }
@@ -73,7 +73,7 @@ export class IbdPrintLabelService {
       );
     }
 
-    const { prn, rowIds, ...job } = await this.buildJob(uploadId, dto);
+    const { prn: _prn, payload, rowIds, ...job } = await this.buildJob(uploadId, dto);
 
     const log: IbdPrintLog = {
       jobId: randomUUID(),
@@ -90,7 +90,7 @@ export class IbdPrintLabelService {
     await this.uploads.beginPrint(uploadId, rowIds, log);
 
     try {
-      await this.send(host, prn);
+      await this.send(host, payload);
     } catch (error) {
       const status =
         error instanceof IbdSendError && !error.mayHaveSent
@@ -148,7 +148,7 @@ export class IbdPrintLabelService {
 
     const path = posix.join(
       process.env.PRN_FILE_PATH || 'uploads/fanuc/prn-files/',
-      process.env.IBD_PRINT_PRN_FILE || 'IBD_PRINT.prn',
+      'IBDRFID.prn',
     );
     let template: Buffer;
     try {
@@ -159,17 +159,21 @@ export class IbdPrintLabelService {
       );
     }
 
+    const prn = renderIbdPrn(template.toString('utf8'), data, quantity);
+    const payload = encodeIbdPrn(prn);
+
     return {
       uploadId,
       rowIds: data.map((row) => row.id),
       rowCount: data.length,
       quantity,
       totalLabels: data.length * quantity,
-      prn: renderIbdPrn(template.toString('utf8'), data, quantity),
+      prn,
+      payload,
     };
   }
 
-  private send(host: string, prn: string): Promise<void> {
+  private send(host: string, payload: Buffer): Promise<void> {
     return new Promise((resolve, reject) => {
       const socket = createConnection({
         host,
@@ -192,7 +196,7 @@ export class IbdPrintLabelService {
 
       socket.once('connect', () => {
         connected = true;
-        socket.end(prn, 'utf8');
+        socket.end(payload);
       });
 
       socket.once('finish', () => {

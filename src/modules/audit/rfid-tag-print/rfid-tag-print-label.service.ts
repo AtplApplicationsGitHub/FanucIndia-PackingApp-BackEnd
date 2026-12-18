@@ -10,7 +10,6 @@ import { posix } from 'node:path';
 import { PrismaService } from '../../../prisma.service';
 import { SftpService } from '../../sftp/sftp.service';
 import { renderRfidPrn, RFID_PREVIEW_MARKER } from './rfid-tag-print.prn';
-import { getRfidTagLength } from '../shared/rfid-tag-length';
 
 class PrinterConnectionError extends Error {
   constructor(
@@ -32,7 +31,7 @@ export class RfidTagLabelService {
     const rows = await this.rows(rowIds);
     const template = await this.template();
     return {
-      prn: renderRfidPrn(template, rows, await getRfidTagLength(this.prisma)),
+      prn: renderRfidPrn(template, rows),
       quantity: 1,
       totalLabels: rows.length,
     };
@@ -88,7 +87,7 @@ export class RfidTagLabelService {
           'The preview PRN is installed. Upload the vendor RFID PRN before printing.',
         );
       }
-      await this.send(printer.host, renderRfidPrn(template, rows, await getRfidTagLength(this.prisma)));
+      await this.send(printer.host, renderRfidPrn(template, rows));
     } catch (cause) {
       status =
         cause instanceof PrinterConnectionError && cause.mayHaveSent
@@ -129,7 +128,7 @@ export class RfidTagLabelService {
       throw new BadRequestException('Select at least one RFID tag to print.');
     const rows = await this.prisma.rfidTagPrintRow.findMany({
       where: { id: { in: ids } },
-      select: { id: true, displayText: true, tagNumber: true },
+      select: { id: true, displayText: true, tagNumber: true, paddedTagNumber: true },
     });
     const byId = new Map(rows.map((row) => [row.id, row]));
     return ids.map((id) => {

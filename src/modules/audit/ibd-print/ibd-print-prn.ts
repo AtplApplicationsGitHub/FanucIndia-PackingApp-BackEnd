@@ -1,30 +1,24 @@
-import { InternalServerErrorException } from '@nestjs/common';
+import {
+  BadRequestException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import type { IbdPrintRow } from '@prisma/client';
 
-const PLACEHOLDERS = [
-  'model', 'customerName', 'customerMachineModel', 'vendorOaNoQr', 'vendorOaNo',
-  'impd', 'invDate', 'inv', 'caseNo', 'weight',
-  'sapSoNoQr', 'sapSoNo', 'quantity',
+const TEXT_FIELDS = [
+  'model', 'customerName', 'customerMachineModel', 'vendorOaNo',
+  'impd', 'filPoDate', 'inv', 'invDate', 'caseNo', 'weight',
+  'sapSoNo', 'refill',
 ] as const;
-const NEW_LAYOUT_FIELDS = ['filPoDate', 'refill'] as const;
-type Placeholder = (typeof PLACEHOLDERS)[number] | (typeof NEW_LAYOUT_FIELDS)[number];
-
-const LEGACY_PLACEHOLDERS: ReadonlyMap<string, Placeholder> = new Map<string, Placeholder>([
-  ['materialDescription', 'model'],
-  ['customerM', 'customerMachineModel'],
-  ['fjOaQr', 'vendorOaNoQr'],
-  ['fjOaNumber', 'vendorOaNo'],
-  ['filPurchase', 'impd'],
-  ['invoiceDate', 'invDate'],
-  ['fjInvoice', 'inv'],
-  ['caseNumber', 'caseNo'],
-  ['weightKg', 'weight'],
-  ['filSoQr', 'sapSoNoQr'],
-  ['filSoNumber', 'sapSoNo'],
-  ['refillPackage', 'refill'],
-]);
+const QR_FIELDS = ['vendorOaNoQr', 'sapSoNoQr'] as const;
+const PLACEHOLDERS = [...TEXT_FIELDS, ...QR_FIELDS, 'rfidEpc', 'quantity'] as const;
+type Placeholder = (typeof PLACEHOLDERS)[number];
 
 const TOKEN = /@@([A-Za-z]\w*)@@/g;
+const EPC_HEX_LENGTH = 24;
+const PC_WRITE = 'RFID WRITE,0,H,0,4,PC,"1C10"';
+const EPC_WRITE = `RFID WRITE,0,H,0,${EPC_HEX_LENGTH},EPC,"@@rfidEpc@@"`;
+const PRINT_COMMAND = 'PRINT @@quantity@@,1';
+
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
 function displayDate(value: string | null) {
@@ -42,81 +36,168 @@ function labelValue(prefix: string, value: string | null) {
   return value ? prefix + value : '';
 }
 
-// ^FH uses underscore as its escape marker. Escape command prefixes, that
-// marker, and non-printable bytes before putting spreadsheet data in ^FD.
-function zplField(value: string) {
-  let encoded = '';
-  for (const byte of Buffer.from(value, 'utf8')) {
-    if (byte < 32 || byte > 126 || byte === 94 || byte === 95 || byte === 126) {
-      encoded += '_' + byte.toString(16).padStart(2, '0').toUpperCase();
-    } else {
-      encoded += String.fromCharCode(byte);
+// The vendor template uses CODEPAGE 1252. Encode its payload as Windows-1252
+// instead of sending UTF-8 bytes to the printer under the wrong code page.
+const CP1252_SPECIAL = new Map<string, number>([
+  ['€', 0x80], ['‚', 0x82], ['ƒ', 0x83], ['„', 0x84], ['…', 0x85],
+  ['†', 0x86], ['‡', 0x87], ['ˆ', 0x88], ['‰', 0x89], ['Š', 0x8a],
+  ['‹', 0x8b], ['Œ', 0x8c], ['Ž', 0x8e], ['‘', 0x91], ['’', 0x92],
+  ['“', 0x93], ['”', 0x94], ['•', 0x95], ['–', 0x96], ['—', 0x97],
+  ['˜', 0x98], ['™', 0x99], ['š', 0x9a], ['›', 0x9b], ['œ', 0x9c],
+  ['ž', 0x9e], ['Ÿ', 0x9f],
+]);
+
+export function encodeIbdPrn(prn: string): Buffer {
+  const bytes: number[] = [];
+  for (const char of prn) {
+    const code = char.codePointAt(0)!;
+    const byte = code <= 0x7f || (code >= 0xa0 && code <= 0xff)
+      ? code
+      : CP1252_SPECIAL.get(char);
+    if (byte === undefined) {
+      throw new BadRequestException(
+        'IBD label contains a character unsupported by printer code page 1252.',
+      );
     }
+    bytes.push(byte);
   }
-  return encoded;
+  return Buffer.from(bytes);
+}
+
+// TSPL fields are quoted strings. Use the documented quote escape, and
+// reject control characters or raw backslashes rather than allow spreadsheet
+// values to inject printer commands/escape sequences.
+function tsplField(value: string, row: IbdPrintRow) {
+  if (/[\x00-\x1f\x7f-\x9f\\]/.test(value)) {
+    throw new BadRequestException(
+      `IBD row ${row.rowNumber} contains an unsupported control character or backslash in a label field.`,
+    );
+  }
+  return value.replace(/"/g, '\\["]');
+}
+
+// SAP SO stays unpadded on the displayed label and QR code. The RFID write
+// receives exactly 24 hex characters, with leading zeros added as needed.
+function rfidEpc(sapSo: string, row: IbdPrintRow) {
+  // Blank SOs were printable in the existing module. Do not encode an
+  // invented all-zero EPC; omit both RFID commands for such rows.
+  if (!sapSo) return '';
+  if (!/^[0-9A-Fa-f]+$/.test(sapSo) || sapSo.length > EPC_HEX_LENGTH) {
+    throw new BadRequestException(
+      `IBD row ${row.rowNumber}: SAP SO No must contain 1 to ${EPC_HEX_LENGTH} hexadecimal characters for RFID encoding.`,
+    );
+  }
+  return sapSo.toUpperCase().padStart(EPC_HEX_LENGTH, '0');
 }
 
 function rowFields(row: IbdPrintRow, quantity: number): Record<Placeholder, string> {
   const weight = row.weightKg?.trim();
   const weightWithUnit = weight ? weight.replace(/\s*kg$/i, '') + ' KG' : null;
+  const sapSo = row.filSoNumber?.trim() ?? '';
+  const field = (value: string) => tsplField(value, row);
   return {
-    model: zplField(row.materialDescription ?? ''),
-    customerName: zplField(row.customerName ?? ''),
-    customerMachineModel: zplField(row.customerM ?? ''),
-    vendorOaNoQr: zplField(row.fjOaNumber ?? ''),
-    vendorOaNo: zplField(row.fjOaNumber ?? ''),
-    impd: zplField(labelValue('IMPD - ', row.filPurchase)),
-    filPoDate: zplField(displayDate(row.filPoDate)),
-    invDate: zplField(displayDate(row.invoiceDate)),
+    model: field(row.materialDescription ?? ''),
+    customerName: field(row.customerName ?? ''),
+    customerMachineModel: field(row.customerM ?? ''),
+    vendorOaNoQr: field(row.fjOaNumber ?? ''),
+    vendorOaNo: field(row.fjOaNumber ?? ''),
+    impd: field(labelValue('IMPD - ', row.filPurchase)),
+    filPoDate: field(displayDate(row.filPoDate)),
+    invDate: field(displayDate(row.invoiceDate)),
     refill: row.refill?.trim().toLowerCase() === 'yes' ? 'REFILL Package' : '',
-    inv: zplField(labelValue('Inv. ', row.fjInvoice)),
-    caseNo: zplField(labelValue('Case No. ', row.caseNumber)),
-    weight: zplField(labelValue('Weight : ', weightWithUnit ?? null)),
-    sapSoNoQr: zplField(row.filSoNumber ?? ''),
-    sapSoNo: zplField(row.filSoNumber ?? ''),
+    inv: field(labelValue('INV. ', row.fjInvoice)),
+    caseNo: field(labelValue('Case No. ', row.caseNumber)),
+    weight: field(labelValue('Weight : ', weightWithUnit)),
+    sapSoNoQr: field(sapSo),
+    sapSoNo: field(sapSo),
+    rfidEpc: rfidEpc(sapSo, row),
     quantity: String(quantity),
   };
 }
 
-export function renderIbdPrn(template: string, rows: readonly IbdPrintRow[], quantity: number): string {
-  // Translate older SFTP templates to the current names during rollout.
-  const format = template.trim().replace(TOKEN, (token, name: string) => {
-    const current = LEGACY_PLACEHOLDERS.get(name);
-    return current ? '@@' + current + '@@' : token;
-  });
-  const lines = format.split(/\r?\n/);
-  const placeholders = new Set(Array.from(format.matchAll(TOKEN), ([, name]) => name));
-  // Permit the previous template while the updated PRN is being deployed to SFTP.
-  const required = NEW_LAYOUT_FIELDS.some((name) => placeholders.has(name))
-    ? [...PLACEHOLDERS, ...NEW_LAYOUT_FIELDS]
-    : PLACEHOLDERS;
+function validateTemplate(template: string): string[] {
+  const format = template.trim();
+  const lines = format.split(/\r?\n/).map((line) => line.trim());
+  const tokens = Array.from(format.matchAll(TOKEN), ([, name]) => name);
+  const count = (pattern: RegExp) => lines.filter((line) => pattern.test(line)).length;
+
   if (
-    !format.startsWith('^XA') || !format.endsWith('^XZ') ||
-    format.match(/\^XA/g)?.length !== 1 || format.match(/\^XZ/g)?.length !== 1 ||
-    format.match(/\^PQ/g)?.length !== 1 || !format.includes('^PQ@@quantity@@') ||
-    placeholders.size !== required.length || required.some((name) => !placeholders.has(name))
+    !/^SIZE\s+/i.test(lines[0] ?? '') ||
+    count(/^SIZE\s+/i) !== 1 ||
+    count(/^CLS$/i) !== 1 ||
+    count(/^CODEPAGE\s+1252$/i) !== 1 ||
+    count(/^CODEPAGE\s+/i) !== 1 ||
+    count(/^PRINT(?:\s|$)/i) !== 1 ||
+    lines[lines.length - 1] !== PRINT_COMMAND ||
+    count(/^RFID\s/i) !== 2 ||
+    !lines.includes(PC_WRITE) ||
+    !lines.includes(EPC_WRITE) ||
+    tokens.length !== PLACEHOLDERS.length ||
+    PLACEHOLDERS.some((name) => !tokens.includes(name))
   ) {
-    throw new InternalServerErrorException('The SFTP IBD PRN template must contain one ZPL label format and all required placeholders.');
+    throw new InternalServerErrorException(
+      'The SFTP IBDRFID PRN must contain one TSPL label, both RFID commands, and all required placeholders.',
+    );
   }
 
-  for (const marker of ['@@vendorOaNoQr@@', '@@sapSoNoQr@@']) {
-    const qrLines = lines.filter((line) => line.includes(marker));
-    if (
-      qrLines.length !== 1 || !qrLines[0].trimStart().startsWith('^FO') ||
-      !qrLines[0].includes('^BQ') || !qrLines[0].trimEnd().endsWith('^FS') ||
-      qrLines[0].match(/\^FS/g)?.length !== 1 || qrLines[0].match(TOKEN)?.length !== 1
-    ) {
-      throw new InternalServerErrorException('Each QR placeholder must be on its own ZPL field line in the SFTP IBD PRN template.');
+  const clsIndex = lines.indexOf('CLS');
+  const pcIndex = lines.indexOf(PC_WRITE);
+  const epcIndex = lines.indexOf(EPC_WRITE);
+  if (clsIndex < 0 || pcIndex <= clsIndex || epcIndex <= pcIndex) {
+    throw new InternalServerErrorException(
+      'The SFTP IBDRFID PRN must write PC and EPC in order after CLS.',
+    );
+  }
+
+  // Each placeholder belongs to a dedicated text/QR command and is the
+  // entire quoted field. In particular, omitting an optional field must
+  // never remove another command or another variable.
+  for (const [command, names] of [
+    ['TEXT', TEXT_FIELDS],
+    ['QRCODE', QR_FIELDS],
+  ] as const) {
+    for (const name of names) {
+      const marker = `@@${name}@@`;
+      const line = lines.find((item) => item.includes(marker));
+      if (
+        !line?.startsWith(`${command} `) ||
+        !line.endsWith(`,"${marker}"`) ||
+        line.match(TOKEN)?.length !== 1
+      ) {
+        throw new InternalServerErrorException(
+          `The IBDRFID placeholder ${marker} must occupy its own ${command} field.`,
+        );
+      }
     }
   }
+  if (count(/^TEXT\s/i) !== TEXT_FIELDS.length || count(/^QRCODE\s/i) !== QR_FIELDS.length) {
+    throw new InternalServerErrorException(
+      'The SFTP IBDRFID PRN must not contain additional hardcoded label text or QR codes.',
+    );
+  }
+  return lines;
+}
+
+export function renderIbdPrn(
+  template: string,
+  rows: readonly IbdPrintRow[],
+  quantity: number,
+): string {
+  if (!Number.isInteger(quantity) || quantity < 1) {
+    throw new BadRequestException('IBD print quantity must be a positive integer.');
+  }
+  const lines = validateTemplate(template);
 
   return rows.map((row) => {
     const fields = rowFields(row, quantity);
     return lines
-      .filter((line) => (fields.vendorOaNoQr || !line.includes('@@vendorOaNoQr@@')) &&
+      .filter((line) =>
+        (fields.vendorOaNoQr || !line.includes('@@vendorOaNoQr@@')) &&
         (fields.sapSoNoQr || !line.includes('@@sapSoNoQr@@')) &&
-        (fields.refill || !line.includes('@@refill@@')))
+        (fields.refill || !line.includes('@@refill@@')) &&
+        (fields.rfidEpc || (line !== PC_WRITE && line !== EPC_WRITE)),
+      )
       .map((line) => line.replace(TOKEN, (_, name: Placeholder) => fields[name]))
-      .join('\n');
-  }).join('\n') + '\n';
+      .join('\r\n');
+  }).join('\r\n') + '\r\n';
 }

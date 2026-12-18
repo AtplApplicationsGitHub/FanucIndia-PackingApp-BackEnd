@@ -1161,6 +1161,7 @@ model RfidTagPrintRow {
   id          Int               @id @default(autoincrement())
   displayText String?
   tagNumber   String
+  paddedTagNumber String
   createdBy   String
   createdAt   DateTime          @default(now()) @db.Timestamptz(3)
   printedBy   String?

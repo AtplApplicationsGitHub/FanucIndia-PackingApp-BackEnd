@@ -150,9 +150,9 @@ export class IbdPrintController {
   @Post(':id/prn-preview')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Generate the ZPL PRN for Swagger preview',
+    summary: 'Generate the TSPL RFID PRN for Swagger preview',
     description:
-      'Returns the rendered ZPL in prn. No printer connection is made. ' +
+      'Returns the rendered TSPL in prn. No printer connection is made. ' +
       'Omit rowIds or send [] for all rows. Prints one label per saved row.',
   })
   prnPreview(
@@ -168,7 +168,7 @@ export class IbdPrintController {
     summary: 'Send IBD labels to a LAN printer',
     description:
       'Send a printerId from GET /lookup/printers. ' +
-      'The backend sends ZPL to that printer on TCP port 9100. ' +
+      'The backend sends TSPL to that printer on TCP port 9100. ' +
       'ALL is allowed once and requires no rowIds. ' +
       'SELECTED requires non-empty rowIds. ' +
       'Prints one label per saved row.',
