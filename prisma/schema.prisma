@@ -1234,6 +1234,7 @@ model FourthAxisAuditLine {
   auditId        Int
   rowNumber      Int
   tagNumber      String
+  tagId          String?         @db.VarChar(24)
   classification String?
   audit          FourthAxisAudit @relation(fields: [auditId], references: [id], onDelete: Cascade)
 

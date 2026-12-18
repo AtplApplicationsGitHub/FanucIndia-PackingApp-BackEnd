@@ -38,7 +38,7 @@ export class FourthAxisMobileService {
       });
       const audit = await tx.fourthAxisAudit.findFirst({
         where: { id, operatorId },
-        include: { lines: { orderBy: { rowNumber: 'asc' }, select: { id: true, rowNumber: true, tagNumber: true, classification: true } } },
+        include: { lines: { orderBy: { rowNumber: 'asc' }, select: { id: true, rowNumber: true, tagNumber: true, tagId: true, classification: true } } },
       });
       if (!audit) throw new NotFoundException('This 4th Axis audit is not assigned to you.');
       assertAuditDownloadOwner(audit.downloadOwnerId, device);
@@ -58,7 +58,7 @@ export class FourthAxisMobileService {
       await tx.$queryRaw`SELECT id FROM "FourthAxisAudit" WHERE id = ${id} AND "operatorId" = ${operatorId} FOR UPDATE`;
       const audit = await tx.fourthAxisAudit.findFirst({
         where: { id, operatorId },
-        include: { lines: { select: { id: true, tagNumber: true }, orderBy: { rowNumber: 'asc' } } },
+        include: { lines: { select: { id: true, tagNumber: true, tagId: true }, orderBy: { rowNumber: 'asc' } } },
       });
       if (!audit) throw new NotFoundException('This 4th Axis audit is not assigned to you.');
       assertAuditDownloadOwner(audit.downloadOwnerId, device);

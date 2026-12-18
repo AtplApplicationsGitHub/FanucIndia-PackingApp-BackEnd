@@ -4,7 +4,7 @@ import { PrismaService } from '../../../prisma.service';
 import { AuditOperatorsService } from '../shared/audit-operators.service';
 import { AUDIT_NO_REGISTRY, AUDIT_STATUS, AUDIT_STATUS_VALUES, AUDIT_TYPE, toStatusFilter } from '../shared/audit.constants';
 import { nextAuditNo } from '../shared/audit-number.util';
-import { getRfidTagLength } from '../shared/rfid-tag-length';
+import { FOURTH_AXIS_TAG_ID_LENGTH } from './fourth-axis-scan';
 import { ReleaseFourthAxisDto } from './fourth-axis.dto';
 import { readFourthAxisWorkbook } from './fourth-axis.excel';
 
@@ -53,7 +53,7 @@ export class FourthAxisService {
       });
       const audit = await tx.fourthAxisAudit.create({
         data: {
-          rfidTagLength: await getRfidTagLength(tx),
+          rfidTagLength: FOURTH_AXIS_TAG_ID_LENGTH,
           auditNo, auditName: dto.auditName, fileName: upload.fileName,
           operatorId: operator.id, operatorName: operator.name,
           createdById: userId, createdByName: userName,
@@ -71,18 +71,28 @@ export class FourthAxisService {
   }
 
   private async classify(
-    db: Pick<Prisma.TransactionClient, 'materialBarcode'>,
+    db: Pick<Prisma.TransactionClient, 'materialBarcode' | 'rfidTagIdentity'>,
     rows: { rowNumber: number; tagNumber: string }[],
   ) {
     const tags = [...new Set(rows.map(({ tagNumber }) => tagNumber))];
+    const tagIds = new Map<string, string>();
     const erp = new Map<string, string | null>();
     const mapping = new Map<string, Set<string | null>>();
     for (let i = 0; i < tags.length; i += BATCH_SIZE) {
       const batch = tags.slice(i, i + BATCH_SIZE);
-      const masters = await db.materialBarcode.findMany({
-        where: { OR: [{ erpCode: { in: batch } }, { mappingBarcode: { in: batch } }] },
-        select: { erpCode: true, mappingBarcode: true, classification: true },
-      });
+      const [masters, identities] = await Promise.all([
+        db.materialBarcode.findMany({
+          where: { OR: [{ erpCode: { in: batch } }, { mappingBarcode: { in: batch } }] },
+          select: { erpCode: true, mappingBarcode: true, classification: true },
+        }),
+        db.rfidTagIdentity.findMany({
+          where: { tagNumber: { in: batch } },
+          select: { tagNumber: true, tagId: true },
+        }),
+      ]);
+      for (const identity of identities) {
+        tagIds.set(identity.tagNumber, identity.tagId);
+      }
       for (const master of masters) {
         const classification = master.classification?.trim() || null;
         erp.set(master.erpCode, classification);
@@ -96,24 +106,28 @@ export class FourthAxisService {
     const errors: { rowNo: number; errors: string[] }[] = [];
     const result = rows.map((row) => {
       const matches = mapping.get(row.tagNumber);
+      const tagId = tagIds.get(row.tagNumber);
+      const rowErrors: string[] = [];
       let classification: string | null = null;
       if (erp.has(row.tagNumber)) {
         classification = erp.get(row.tagNumber) ?? null;
       } else if (matches?.size === 1) {
         classification = [...matches][0];
       } else {
-        errors.push({
-          rowNo: row.rowNumber,
-          errors: [matches?.size
-            ? `Tag Number "${row.tagNumber}" matches Mapping Barcodes with different classifications.`
-            : `Invalid Tag Number "${row.tagNumber}". No ERP Code or Mapping Barcode match was found.`],
-        });
+        rowErrors.push(matches?.size
+          ? `Tag Number "${row.tagNumber}" matches Mapping Barcodes with different classifications.`
+          : `Invalid Tag Number "${row.tagNumber}". No ERP Code or Mapping Barcode match was found.`);
       }
-      return { ...row, classification };
+      if (!tagId || tagId.length !== FOURTH_AXIS_TAG_ID_LENGTH || !/^[0-9]{24}$/.test(tagId)) {
+        rowErrors.push(`Tag Number "${row.tagNumber}" has no valid RFID Tag ID. Create its RFID Tag Printing record first.`);
+      }
+      if (rowErrors.length) errors.push({ rowNo: row.rowNumber, errors: rowErrors });
+      // An unmapped row is never persisted: the validation below rejects the workbook.
+      return { ...row, classification, tagId: tagId ?? null };
     });
     if (errors.length) {
       throw new BadRequestException({
-        message: `${errors.length} Excel row(s) could not be matched to Material Barcode Master.`,
+        message: `${errors.length} Excel row(s) failed Material Barcode Master or RFID Tag ID validation.`,
         errors: errors.slice(0, 50),
       });
     }
