@@ -1,42 +1,84 @@
-import { ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 
 export const RFID_PREVIEW_MARKER = 'RFID_TAG_PRINT_PREVIEW_ONLY';
 
-type LabelFields = { displayText: string | null; tagNumber: string; paddedTagNumber: string };
+type LabelFields = { displayText: string | null; tagNumber: string; tagId: string };
+type Placeholder = 'displayText' | 'tagNumber' | 'rfidTagNumber';
 
+const TOKEN = /@@(\w+)@@/g;
+const PLACEHOLDERS: readonly Placeholder[] = ['displayText', 'tagNumber', 'rfidTagNumber'];
+const PC_WRITE = 'RFID WRITE,0,H,0,4,PC,"3400"';
+const EPC_WRITE = 'RFID WRITE,0,H,0,24,EPC,"@@rfidTagNumber@@"';
+
+// TSPL quoted strings use the documented double-quote escape. Do not allow
+// spreadsheet values to insert printer commands or arbitrary escape sequences.
 function field(value: string) {
-  return Array.from(Buffer.from(value, 'utf8'), (byte) =>
-    byte < 32 || byte > 126 || byte === 94 || byte === 95 || byte === 126
-      ? '_' + byte.toString(16).toUpperCase().padStart(2, '0')
-      : String.fromCharCode(byte),
-  ).join('');
+  if (/[\x00-\x1f\x7f-\x9f\\]/.test(value)) {
+    throw new BadRequestException('RFID label text contains an unsupported control character or backslash.');
+  }
+  return value.replace(/"/g, '\\["]');
+}
+
+function validateTemplate(template: string): string[] {
+  const format = template.replace(/^\uFEFF/, '').trim();
+  const lines = format.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const tokens = [...format.matchAll(TOKEN)].map(([, token]) => token);
+  const count = (pattern: RegExp) => lines.filter((line) => pattern.test(line)).length;
+  const clsIndex = lines.indexOf('CLS');
+  const pcIndex = lines.indexOf(PC_WRITE);
+  const epcIndex = lines.indexOf(EPC_WRITE);
+  const codePageIndex = lines.indexOf('CODEPAGE UTF-8');
+  if (
+    !/^SIZE\s+/i.test(lines[0] ?? '') ||
+    count(/^SIZE\s+/i) !== 1 ||
+    count(/^CLS(?:\s|$)/i) !== 1 ||
+    count(/^CODEPAGE\s/i) !== 1 || codePageIndex < 0 ||
+    count(/^RFID\s/i) !== 2 ||
+    clsIndex < 0 || pcIndex <= clsIndex || epcIndex <= pcIndex ||
+    count(/^PRINT(?:\s|$)/i) !== 1 ||
+    !/^PRINT\s+1(?:\s*,\s*1)?$/i.test(lines[lines.length - 1] ?? '') ||
+    tokens.length !== PLACEHOLDERS.length ||
+    PLACEHOLDERS.some((name) => tokens.filter((token) => token === name).length !== 1)
+  ) {
+    throw new ServiceUnavailableException(
+      'RFID_TAG_PRINT.prn must contain one TSPL label, UTF-8 code page, 96-bit PC/EPC writes, three required placeholders and print quantity 1.',
+    );
+  }
+
+  for (const name of ['displayText', 'tagNumber'] as const) {
+    const marker = `@@${name}@@`;
+    const index = lines.findIndex((line) => line.includes(marker));
+    const line = lines[index];
+    if (
+      index <= clsIndex || index <= codePageIndex ||
+      !line?.startsWith('TEXT ') ||
+      !line.endsWith(`,"${marker}"`) ||
+      line.match(TOKEN)?.length !== 1
+    ) {
+      throw new ServiceUnavailableException(`RFID placeholder ${marker} must be in its own TSPL TEXT command.`);
+    }
+  }
+  return lines;
 }
 
 export function renderRfidPrn(template: string, rows: readonly LabelFields[]) {
-  const format = template.replace(/^\uFEFF/, '').trim();
-  const preview = format.includes(RFID_PREVIEW_MARKER);
-  const fields = format.split(/\^FS/);
-  const tokens = [...format.matchAll(/@@(\w+)@@/g)].map(([, token]) => token);
-  const required = ['displayText', 'tagNumber', 'rfidTagNumber'];
-  const fieldTokensValid = required.every((token) =>
-    tokens.filter((entry) => entry === token).length === 1 &&
-    fields.some((line) => line.includes('@@' + token + '@@') &&
-      (line.includes('^FH^FD') || (preview && token === 'rfidTagNumber' && line.includes('^FX')))),
-  );
-  if (
-    !format.startsWith('^XA') || !format.endsWith('^XZ') ||
-    format.match(/\^XA/g)?.length !== 1 || format.match(/\^XZ/g)?.length !== 1 ||
-    format.match(/\^PQ/g)?.length !== 1 || !/\^PQ1(?=[\s,^]|$)/.test(format) ||
-    tokens.length !== required.length || !fieldTokensValid
-  ) {
-    throw new ServiceUnavailableException('The RFID PRN must define one label with the three required field placeholders and quantity 1.');
-  }
-  return rows.map(({ displayText, tagNumber, paddedTagNumber }) => {
-    const values: Record<string, string> = {
+  const lines = validateTemplate(template);
+  return rows.map(({ displayText, tagNumber, tagId }) => {
+    if (typeof tagId !== 'string' || tagId.length !== 24 || !/^[0-9]{24}$/.test(tagId)) {
+      throw new ServiceUnavailableException('RFID Tag ID must contain exactly 24 digits.');
+    }
+
+    const values: Record<Placeholder, string> = {
       displayText: field(displayText ?? ''),
       tagNumber: field(tagNumber),
-      rfidTagNumber: field(paddedTagNumber),
+      // The stored numeric identity is sent as 24 hex digits to the EPC bank.
+      // Do not pad, regenerate or convert it to a JavaScript number.
+      rfidTagNumber: tagId,
     };
-    return format.replace(/@@(\w+)@@/g, (_, token: string) => values[token]);
-  }).join('\n') + '\n';
+
+    return lines
+      .filter((line) => values.displayText || !line.includes('@@displayText@@'))
+      .map((line) => line.replace(TOKEN, (_, token: Placeholder) => values[token]))
+      .join('\r\n');
+  }).join('\r\n') + '\r\n';
 }

@@ -87,7 +87,7 @@ export class RfidTagLabelService {
           'The preview PRN is installed. Upload the vendor RFID PRN before printing.',
         );
       }
-      await this.send(printer.host, renderRfidPrn(template, rows));
+      await this.send(printer.host, Buffer.from(renderRfidPrn(template, rows), 'utf8'));
     } catch (cause) {
       status =
         cause instanceof PrinterConnectionError && cause.mayHaveSent
@@ -128,7 +128,7 @@ export class RfidTagLabelService {
       throw new BadRequestException('Select at least one RFID tag to print.');
     const rows = await this.prisma.rfidTagPrintRow.findMany({
       where: { id: { in: ids } },
-      select: { id: true, displayText: true, tagNumber: true, paddedTagNumber: true },
+      select: { id: true, displayText: true, tagNumber: true, tagId: true },
     });
     const byId = new Map(rows.map((row) => [row.id, row]));
     return ids.map((id) => {
@@ -144,7 +144,7 @@ export class RfidTagLabelService {
   private async template() {
     const path = posix.join(
       process.env.PRN_FILE_PATH || 'uploads/fanuc/prn-files/',
-      'RFID_TAG_PRINT.preview.prn',
+      'RFID_TAG_PRINT.prn',
     );
     try {
       return (await this.sftp.getBuffer(path)).toString('utf8');
@@ -155,7 +155,7 @@ export class RfidTagLabelService {
     }
   }
 
-  private send(host: string, prn: string): Promise<void> {
+  private send(host: string, prn: Buffer): Promise<void> {
     return new Promise((resolve, reject) => {
       const socket = createConnection({ host, port: 9100 });
       let connected = false;
@@ -169,7 +169,7 @@ export class RfidTagLabelService {
       socket.setTimeout(5000);
       socket.once('connect', () => {
         connected = true;
-        socket.end(prn, 'utf8');
+        socket.end(prn);
       });
       socket.once('finish', () => {
         if (settled) return;

@@ -1,14 +1,23 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../../prisma.service';
 import { CreateRfidTagDto, RfidTagImportDto, RfidTagPageDto, RfidTagQueryDto } from './rfid-tag-print.dto';
 import { readRfidWorkbook, RFID_DEFAULT_HEADERS, RFID_HEADER_KEYS } from './rfid-tag-print.excel';
 import { getRfidTagLength, paddedRfidValue } from '../shared/rfid-tag-length';
 
 const tableFields = {
-  id: true, displayText: true, tagNumber: true, printedBy: true, printedAt: true,
+  id: true, displayText: true, tagNumber: true, tagId: true, printedBy: true, printedAt: true,
 } satisfies Prisma.RfidTagPrintRowSelect;
 const ONE_DAY_MS = 86400000;
+const ID_BATCH_SIZE = 500;
+const ID_GENERATION_ATTEMPTS = 5;
+
+// Keep the identity as a string: 24 digits exceed JavaScript safe integer precision.
+function newTagId(): string {
+  return String(randomInt(100_000_000_000, 1_000_000_000_000)) +
+    String(randomInt(0, 1_000_000_000_000)).padStart(12, '0');
+}
 
 @Injectable()
 export class RfidTagPrintService {
@@ -22,7 +31,7 @@ export class RfidTagPrintService {
     const where: Prisma.RfidTagPrintRowWhereInput = {};
     if (contains) {
       const match = { contains, mode: 'insensitive' as const };
-      where.OR = [{ displayText: match }, { tagNumber: match }];
+      where.OR = [{ displayText: match }, { tagNumber: match }, { tagId: { contains } }];
     }
     if (fromDate || toDate) {
       where.createdAt = {
@@ -43,14 +52,19 @@ export class RfidTagPrintService {
 
   async create(dto: CreateRfidTagDto, createdBy: string) {
     const length = await getRfidTagLength(this.prisma);
-    return this.prisma.rfidTagPrintRow.create({
-      data: {
-        displayText: dto.displayText?.trim().replaceAll('\0', '') || null,
-        ...this.tagFields(dto.tagNumber, length),
-        createdBy,
-      },
-      select: { ...tableFields, createdBy: true, createdAt: true },
-    });
+    const fields = this.tagFields(dto.tagNumber, length);
+    return this.prisma.$transaction(async (tx) => {
+      const identities = await this.resolveTagIds(tx, [fields.tagNumber]);
+      return tx.rfidTagPrintRow.create({
+        data: {
+          displayText: dto.displayText?.trim().replaceAll('\0', '') || null,
+          ...fields,
+          tagId: identities.get(fields.tagNumber)!,
+          createdBy,
+        },
+        select: { ...tableFields, createdBy: true, createdAt: true },
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 60000 });
   }
 
   async previewImport(buffer: Buffer) {
@@ -92,7 +106,13 @@ export class RfidTagPrintService {
       ...this.tagFields(values[dto.tagNumberColumn - 1], length, rowNumber),
       createdBy,
     }));
-    const inserted = await this.prisma.rfidTagPrintRow.createManyAndReturn({ data, select: { id: true } });
+    const inserted = await this.prisma.$transaction(async (tx) => {
+      const identities = await this.resolveTagIds(tx, data.map(({ tagNumber }) => tagNumber));
+      return tx.rfidTagPrintRow.createManyAndReturn({
+        data: data.map((row) => ({ ...row, tagId: identities.get(row.tagNumber)! })),
+        select: { id: true },
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 60000 });
     return { importedCount: inserted.length, rowIds: inserted.map(({ id }) => id).sort((a, b) => a - b) };
   }
 
@@ -113,6 +133,39 @@ export class RfidTagPrintService {
       this.prisma.rfidTagPrintLog.count({ where }),
     ]);
     return { data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+  }
+
+  // A single persistent identity per exact, trimmed Tag Number. Duplicate print
+  // rows are allowed. Unique constraints arbitrate concurrent imports/creates.
+  private async resolveTagIds(tx: Prisma.TransactionClient, tagNumbers: string[]) {
+    const unique = [...new Set(tagNumbers)].sort();
+    const identities = new Map<string, string>();
+    for (let offset = 0; offset < unique.length; offset += ID_BATCH_SIZE) {
+      const batch = unique.slice(offset, offset + ID_BATCH_SIZE);
+      const read = async () => {
+        const existing = await tx.rfidTagIdentity.findMany({
+          where: { tagNumber: { in: batch } },
+          select: { tagNumber: true, tagId: true },
+        });
+        for (const { tagNumber, tagId } of existing) identities.set(tagNumber, tagId);
+      };
+      await read();
+      for (let attempt = 0; attempt < ID_GENERATION_ATTEMPTS; attempt++) {
+        const missing = batch.filter((tagNumber) => !identities.has(tagNumber));
+        if (!missing.length) break;
+        await tx.rfidTagIdentity.createMany({
+          data: missing.map((tagNumber) => ({ tagNumber, tagId: newTagId() })),
+          skipDuplicates: true,
+        });
+        // A concurrent request might have created the same Tag Number; a rare
+        // generated-ID collision leaves it missing and is retried.
+        await read();
+      }
+      if (batch.some((tagNumber) => !identities.has(tagNumber))) {
+        throw new ServiceUnavailableException('Could not assign a unique RFID Tag ID. Please retry.');
+      }
+    }
+    return identities;
   }
 
   private tagFields(value: string, length: number, rowNumber?: number) {

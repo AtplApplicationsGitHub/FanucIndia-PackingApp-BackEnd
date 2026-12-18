@@ -1157,11 +1157,22 @@ enum RfidTagPrintStatus {
   CONFIRMED
 }
 
+// One permanent RFID identity per distinct original Tag Number.
+model RfidTagIdentity {
+  tagNumber String            @id
+  tagId     String            @unique @db.VarChar(24)
+  printRows RfidTagPrintRow[]
+
+  @@unique([tagNumber, tagId])
+}
+
 model RfidTagPrintRow {
   id          Int               @id @default(autoincrement())
   displayText String?
   tagNumber   String
   paddedTagNumber String
+  tagId          String @db.VarChar(24)
+  tagIdentity    RfidTagIdentity @relation(fields: [tagNumber, tagId], references: [tagNumber, tagId], onDelete: Restrict, onUpdate: Restrict)
   createdBy   String
   createdAt   DateTime          @default(now()) @db.Timestamptz(3)
   printedBy   String?
@@ -1169,6 +1180,7 @@ model RfidTagPrintRow {
   logs        RfidTagPrintLog[]
 
   @@index([createdAt, id])
+  @@index([tagNumber, tagId])
 }
 
 model RfidTagPrintLog {
