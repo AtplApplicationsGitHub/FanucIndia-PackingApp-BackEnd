@@ -15,7 +15,7 @@ type Placeholder = (typeof PLACEHOLDERS)[number];
 
 const TOKEN = /@@([A-Za-z]\w*)@@/g;
 const EPC_HEX_LENGTH = 24;
-const PC_WRITE = 'RFID WRITE,0,H,0,4,PC,"1C10"';
+const PC_WRITE = 'RFID WRITE,0,H,0,4,PC,"3400"';
 const EPC_WRITE = `RFID WRITE,0,H,0,${EPC_HEX_LENGTH},EPC,"@@rfidEpc@@"`;
 const PRINT_COMMAND = 'PRINT @@quantity@@,1';
 
@@ -105,8 +105,8 @@ function rowFields(row: IbdPrintRow, quantity: number): Record<Placeholder, stri
     filPoDate: field(displayDate(row.filPoDate)),
     invDate: field(displayDate(row.invoiceDate)),
     refill: row.refill?.trim().toLowerCase() === 'yes' ? 'REFILL Package' : '',
-    inv: field(labelValue('INV. ', row.fjInvoice)),
-    caseNo: field(labelValue('Case No. ', row.caseNumber)),
+    inv: field(labelValue('Inv.', row.fjInvoice)),
+    caseNo: field(labelValue('Case No.', row.caseNumber)),
     weight: field(labelValue('Weight : ', weightWithUnit)),
     sapSoNoQr: field(sapSo),
     sapSoNo: field(sapSo),

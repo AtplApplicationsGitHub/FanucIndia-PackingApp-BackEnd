@@ -9,6 +9,36 @@ const TOKEN = /@@(\w+)@@/g;
 const PLACEHOLDERS: readonly Placeholder[] = ['displayText', 'tagNumber', 'rfidTagNumber'];
 const PC_WRITE = 'RFID WRITE,0,H,0,4,PC,"3400"';
 const EPC_WRITE = 'RFID WRITE,0,H,0,24,EPC,"@@rfidTagNumber@@"';
+const CATALOGUE_HEADING = /^TEXT .+,"Cat\.No: "$/;
+const BATCH_HEADING = /^TEXT .+,"Batch\/YD:"$/;
+
+// The vendor template uses CODEPAGE 1252. Encode its payload as Windows-1252
+// instead of sending UTF-8 bytes to the printer under the wrong code page.
+const CP1252_SPECIAL = new Map<string, number>([
+  ['€', 0x80], ['‚', 0x82], ['ƒ', 0x83], ['„', 0x84], ['…', 0x85],
+  ['†', 0x86], ['‡', 0x87], ['ˆ', 0x88], ['‰', 0x89], ['Š', 0x8a],
+  ['‹', 0x8b], ['Œ', 0x8c], ['Ž', 0x8e], ['‘', 0x91], ['’', 0x92],
+  ['“', 0x93], ['”', 0x94], ['•', 0x95], ['–', 0x96], ['—', 0x97],
+  ['˜', 0x98], ['™', 0x99], ['š', 0x9a], ['›', 0x9b], ['œ', 0x9c],
+  ['ž', 0x9e], ['Ÿ', 0x9f],
+]);
+
+export function encodeRfidPrn(prn: string): Buffer {
+  const bytes: number[] = [];
+  for (const char of prn) {
+    const code = char.codePointAt(0)!;
+    const byte = code <= 0x7f || (code >= 0xa0 && code <= 0xff)
+      ? code
+      : CP1252_SPECIAL.get(char);
+    if (byte === undefined) {
+      throw new BadRequestException(
+        'RFID label contains a character unsupported by printer code page 1252.',
+      );
+    }
+    bytes.push(byte);
+  }
+  return Buffer.from(bytes);
+}
 
 // TSPL quoted strings use the documented double-quote escape. Do not allow
 // spreadsheet values to insert printer commands or arbitrary escape sequences.
@@ -27,12 +57,16 @@ function validateTemplate(template: string): string[] {
   const clsIndex = lines.indexOf('CLS');
   const pcIndex = lines.indexOf(PC_WRITE);
   const epcIndex = lines.indexOf(EPC_WRITE);
-  const codePageIndex = lines.indexOf('CODEPAGE UTF-8');
+  const codePageIndex = lines.indexOf('CODEPAGE 1252');
   if (
     !/^SIZE\s+/i.test(lines[0] ?? '') ||
     count(/^SIZE\s+/i) !== 1 ||
     count(/^CLS(?:\s|$)/i) !== 1 ||
     count(/^CODEPAGE\s/i) !== 1 || codePageIndex < 0 ||
+    count(/^TEXT\s/i) !== 4 ||
+    count(CATALOGUE_HEADING) !== 1 || count(BATCH_HEADING) !== 1 ||
+    lines.findIndex((line) => CATALOGUE_HEADING.test(line)) <= codePageIndex ||
+    lines.findIndex((line) => BATCH_HEADING.test(line)) <= codePageIndex ||
     count(/^RFID\s/i) !== 2 ||
     clsIndex < 0 || pcIndex <= clsIndex || epcIndex <= pcIndex ||
     count(/^PRINT(?:\s|$)/i) !== 1 ||
@@ -41,7 +75,7 @@ function validateTemplate(template: string): string[] {
     PLACEHOLDERS.some((name) => tokens.filter((token) => token === name).length !== 1)
   ) {
     throw new ServiceUnavailableException(
-      'RFID_TAG_PRINT.prn must contain one TSPL label, UTF-8 code page, 96-bit PC/EPC writes, three required placeholders and print quantity 1.',
+      'Scantech RFID_100X30.prn must contain one TSPL label, code page 1252, PC/EPC writes, the two vendor headings, three required placeholders and print quantity 1.',
     );
   }
 
@@ -77,7 +111,10 @@ export function renderRfidPrn(template: string, rows: readonly LabelFields[]) {
     };
 
     return lines
-      .filter((line) => values.displayText || !line.includes('@@displayText@@'))
+      .filter((line) =>
+        values.displayText ||
+        (!line.includes('@@displayText@@') && !CATALOGUE_HEADING.test(line)),
+      )
       .map((line) => line.replace(TOKEN, (_, token: Placeholder) => values[token]))
       .join('\r\n');
   }).join('\r\n') + '\r\n';

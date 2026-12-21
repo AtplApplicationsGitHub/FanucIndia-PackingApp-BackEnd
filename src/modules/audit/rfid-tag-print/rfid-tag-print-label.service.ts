@@ -9,7 +9,7 @@ import { createConnection, isIP } from 'node:net';
 import { posix } from 'node:path';
 import { PrismaService } from '../../../prisma.service';
 import { SftpService } from '../../sftp/sftp.service';
-import { renderRfidPrn, RFID_PREVIEW_MARKER } from './rfid-tag-print.prn';
+import { encodeRfidPrn, renderRfidPrn, RFID_PREVIEW_MARKER } from './rfid-tag-print.prn';
 
 class PrinterConnectionError extends Error {
   constructor(
@@ -30,8 +30,11 @@ export class RfidTagLabelService {
   async preview(rowIds: number[]) {
     const rows = await this.rows(rowIds);
     const template = await this.template();
+    const prn = renderRfidPrn(template, rows);
+    // Preview must reject the same unsupported characters as physical printing.
+    encodeRfidPrn(prn);
     return {
-      prn: renderRfidPrn(template, rows),
+      prn,
       quantity: 1,
       totalLabels: rows.length,
     };
@@ -87,7 +90,7 @@ export class RfidTagLabelService {
           'The preview PRN is installed. Upload the vendor RFID PRN before printing.',
         );
       }
-      await this.send(printer.host, Buffer.from(renderRfidPrn(template, rows), 'utf8'));
+      await this.send(printer.host, encodeRfidPrn(renderRfidPrn(template, rows)));
     } catch (cause) {
       status =
         cause instanceof PrinterConnectionError && cause.mayHaveSent
@@ -144,7 +147,7 @@ export class RfidTagLabelService {
   private async template() {
     const path = posix.join(
       process.env.PRN_FILE_PATH || 'uploads/fanuc/prn-files/',
-      'RFID_TAG_PRINT.prn',
+      'Scantech RFID_100X30.prn',
     );
     try {
       return (await this.sftp.getBuffer(path)).toString('utf8');

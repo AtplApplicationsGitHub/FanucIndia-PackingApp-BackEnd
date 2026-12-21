@@ -148,7 +148,7 @@ export class IbdPrintLabelService {
 
     const path = posix.join(
       process.env.PRN_FILE_PATH || 'uploads/fanuc/prn-files/',
-      'IBDRFID.prn',
+      'Scantech RFID_100X150.prn',
     );
     let template: Buffer;
     try {
