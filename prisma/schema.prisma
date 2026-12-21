@@ -904,6 +904,7 @@ model FreeStockReservationOwnershipEvent {
   ownerId           Int
   ownerName         String   @db.VarChar(255)
   createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  metadata          Json?
 
   @@index([bulkReservationId])
 }
