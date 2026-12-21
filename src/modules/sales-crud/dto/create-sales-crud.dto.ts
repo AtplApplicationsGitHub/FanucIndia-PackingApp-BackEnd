@@ -5,6 +5,7 @@ import {
   IsDateString,
   IsOptional,
   MinLength,
+  MaxLength,
   ValidateIf,
   IsNumberString,
 } from 'class-validator';
@@ -82,18 +83,20 @@ export class CreateSalesCrudDto {
   @IsOptional()
   customerName?: string;
   @ApiPropertyOptional({
-    example: 'Handle with care',
+    example: 'Handle gently',
     description: 'Special Remarks (optional)',
   })
   @IsString({ message: 'Special Remarks must be a string.' })
+  @MaxLength(15, { message: 'Special Remarks must not exceed 15 characters.' })
   @IsOptional()
   specialRemarks?: string;
 
   @ApiPropertyOptional({
-    example: 'Gate entry required',
+    example: 'Gate entry',
     description: 'Additional Remarks (optional)',
   })
   @IsString({ message: 'Additional Remarks must be a string.' })
+  @MaxLength(15, { message: 'Additional Remarks must not exceed 15 characters.' })
   @IsOptional()
   additionalRemarks?: string;
 
@@ -101,7 +104,8 @@ export class CreateSalesCrudDto {
     example: 'Fragile content', 
     description: 'Label Remarks (optional)', 
   }) 
-  @IsString({ message: 'Label Remarks must be a string.' }) 
+  @IsString({ message: 'Label Remarks must be a string.' })
+  @MaxLength(15, { message: 'Label Remarks must not exceed 15 characters.' })
   @IsOptional() 
   labelRemarks?: string;
 }

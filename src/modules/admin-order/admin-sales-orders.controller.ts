@@ -169,7 +169,7 @@ export class AdminSalesOrdersController {
 
     if (!statusFilter) {
       pendingImportWhere.AND.push({
-        OR: [{ status: null }, { status: 'R105' }, { status: 'W105' }],
+        OR: [{ status: null }, { status: 'R105' }, { status: 'W105' }, { status: 'F105' }],
       });
     }
 

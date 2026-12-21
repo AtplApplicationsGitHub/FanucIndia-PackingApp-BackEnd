@@ -1,11 +1,11 @@
 import {
-  Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Query, Req, UploadedFile, UseInterceptors,
+  Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query, Req, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../../auth/roles.decorator';
 import { AuthRequest } from '../../auth/types/auth-request.type';
-import { CreateLocationAuditDto, PreviewLocationAuditDto } from './location-audit.dto';
+import { CreateLocationAuditDto, PreviewLocationAuditDto, ReassignLocationAuditDto } from './location-audit.dto';
 import { LocationAuditService } from './location-audit.service';
 
 const uploadFields = {
@@ -71,6 +71,16 @@ export class LocationAuditController {
   @ApiOperation({ summary: 'Search USER accounts and show Location Audit eligibility' })
   operators(@Query('search') search: string) {
     return this.service.searchOperators(search);
+  }
+
+  @Patch(':id/operator')
+  @ApiOperation({ summary: 'Reassign all bins of an ASSIGNED Location Audit to one eligible operator' })
+  @ApiResponse({ status: 200, description: 'All bins reassigned or already assigned to that operator.' })
+  @ApiResponse({ status: 400, description: 'Invalid operator or missing module access.' })
+  @ApiResponse({ status: 404, description: 'Audit not found.' })
+  @ApiResponse({ status: 409, description: 'Audit is no longer ASSIGNED or has been downloaded.' })
+  reassign(@Param('id', ParseIntPipe) id: number, @Body() dto: ReassignLocationAuditDto, @Req() req: AuthRequest) {
+    return this.service.reassign(id, dto.operatorId, { userId: Number(req.user.userId), name: req.user.name });
   }
 
   @Get(':id')

@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { AuditOperatorsService } from '../shared/audit-operators.service';
@@ -20,6 +20,8 @@ type ListFilters = {
 
 @Injectable()
 export class FourthAxisService {
+  private readonly logger = new Logger(FourthAxisService.name);
+
   constructor(private readonly prisma: PrismaService, private readonly operators: AuditOperatorsService) {}
 
   async preview(file?: Express.Multer.File, tagColumn?: number) {
@@ -132,6 +134,49 @@ export class FourthAxisService {
       });
     }
     return result;
+  }
+
+  async reassign(id: number, operatorId: number, actor: { userId: number; name: string }) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Serialize with the mobile download's conditional update and submission.
+      const [locked] = await tx.$queryRaw<{ id: number }[]>`
+        SELECT "id" FROM "FourthAxisAudit" WHERE "id" = ${id} FOR UPDATE
+      `;
+      if (!locked) throw new NotFoundException('4th Axis Audit was not found.');
+      const audit = await tx.fourthAxisAudit.findUniqueOrThrow({
+        where: { id },
+        select: { id: true, auditNo: true, status: true, operatorId: true, operatorName: true,
+          downloadedAt: true, downloadOwnerId: true, uploadedAt: true, submissionId: true },
+      });
+      if (audit.status !== AUDIT_STATUS.ASSIGNED || audit.downloadedAt || audit.downloadOwnerId ||
+          audit.uploadedAt || audit.submissionId) {
+        throw new ConflictException({
+          code: 'FOURTH_AXIS_AUDIT_NOT_REASSIGNABLE',
+          message: 'Only ASSIGNED 4th Axis Audits that have not been downloaded can be reassigned.',
+        });
+      }
+      const operator = await this.operators.getOperatorOrThrow(operatorId, AUDIT_TYPE.FREE_STOCK, tx);
+      const changed = audit.operatorId !== operator.id || audit.operatorName !== operator.name;
+      if (changed) {
+        await tx.fourthAxisAudit.update({
+          where: { id }, data: { operatorId: operator.id, operatorName: operator.name },
+        });
+      }
+      return {
+        changed, previousOperator: `${audit.operatorName} (${audit.operatorId})`,
+        data: { id: audit.id, auditNo: audit.auditNo, status: audit.status,
+          operatorId: operator.id, operatorName: operator.name },
+      };
+    });
+    if (result.changed) {
+      this.logger.log(`4th Axis Audit ${result.data.auditNo} re-assigned by ${actor.name} (${actor.userId}): ${result.previousOperator} -> ${result.data.operatorName} (${result.data.operatorId})`);
+    }
+    return {
+      message: result.changed
+        ? `4th Axis Audit re-assigned to ${result.data.operatorName}.`
+        : `4th Axis Audit is already assigned to ${result.data.operatorName}.`,
+      data: result.data,
+    };
   }
 
   async findAll({ search, status, createdAt, page, limit }: ListFilters) {

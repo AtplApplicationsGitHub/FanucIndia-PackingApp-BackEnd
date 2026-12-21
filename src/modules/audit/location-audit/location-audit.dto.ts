@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 import { cleanText } from '../shared/audit-excel.util';
 
 const clean = ({ value }: { value: unknown }) =>
@@ -25,4 +25,11 @@ export class CreateLocationAuditDto extends PreviewLocationAuditDto {
   @IsOptional()
   @IsString()
   binOperators?: string;
+}
+
+export class ReassignLocationAuditDto {
+  @IsInt()
+  @Min(1)
+  @Max(2147483647)
+  operatorId!: number;
 }

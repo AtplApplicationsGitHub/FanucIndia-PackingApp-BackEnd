@@ -559,6 +559,56 @@ export class AdminOrderService {
       ? normalizeDateOnlyForWrite(deliveryDate)
       : undefined;
 
+    if (deliveryDate != null && (
+      typeof deliveryDate !== 'string' || !parsedDeliveryDate ||
+      deliveryDate.trim().slice(0, 10) !== parsedDeliveryDate.slice(0, 10)
+    )) {
+      throw new BadRequestException('Invalid Required Date. Use YYYY-MM-DD.');
+    }
+    if (parsedDeliveryDate) {
+      // Compare date-only values against today in India, not the server timezone.
+      const today = new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+      if (parsedDeliveryDate.slice(0, 10) < today) {
+        throw new BadRequestException('Required Date must be today or a future date.');
+      }
+    }
+
+    const isDateOrPaymentOnly =
+      (parsedDeliveryDate !== undefined || paymentClearance !== undefined) &&
+      [assignedUserId, issueUserId, packingUserId, skipIssueStage, skipPackingStage, priority]
+        .every((value) => value === undefined);
+
+    if (isDateOrPaymentOnly) {
+      const ids = [...new Set(salesOrderIds)];
+      if (!ids.length) throw new BadRequestException('Select at least one order.');
+
+      // Update only the requested metadata. Keep status, allocation and stepper intact.
+      // Match current status at write time, so a concurrent dispatch cannot slip through.
+      return this.prisma.$transaction(async (tx) => {
+        const excludedStatuses = paymentClearance !== undefined
+          ? ['Dispatched', 'F105']
+          : ['Dispatched'];
+        const result = await tx.salesOrder.updateMany({
+          where: { id: { in: ids }, OR: [
+            { status: null },
+            { status: { notIn: excludedStatuses } },
+          ] },
+          data: {
+            ...(parsedDeliveryDate !== undefined ? { deliveryDate: parsedDeliveryDate } : {}),
+            ...(paymentClearance !== undefined ? { paymentClearance } : {}),
+            UpdatedBy: user.name,
+            UpdatedDate: now,
+          },
+        });
+        if (result.count !== ids.length) {
+          throw new BadRequestException(
+            'One or more orders are missing, dispatched, or no longer eligible for the selected update. Refresh the list and try again.',
+          );
+        }
+        return { message: 'Bulk assignment successful', count: result.count };
+      });
+    }
+
     const orders = await this.prisma.salesOrder.findMany({
       where: { id: { in: salesOrderIds } },
       select: {
@@ -659,20 +709,33 @@ export class AdminOrderService {
         }
 
         // Finally, update the SalesOrder record
-        await tx.salesOrder.update({
-          where: { id: order.id },
-          data: updateData,
-        });
+        if (parsedDeliveryDate !== undefined) {
+          const result = await tx.salesOrder.updateMany({
+            where: { id: order.id, OR: [{ status: null }, { status: { notIn: ['F105', 'Dispatched'] } }] },
+            data: updateData,
+          });
+          if (!result.count) {
+            throw new BadRequestException('Packed or dispatched orders cannot be changed by combined assignment and date updates.');
+          }
+        } else {
+          await tx.salesOrder.update({
+            where: { id: order.id },
+            data: updateData,
+          });
+        }
       }
     });
 
     return { message: 'Bulk assignment successful', count: orders.length };
   }
 
-  async fetchActiveOrders() {
+  async fetchActiveOrders(includeF105 = false) {
     const data = await this.prisma.salesOrder.findMany({
       where: {
-        OR: [{ status: null }, { status: 'R105' }, { status: 'W105' }],
+        OR: [
+          { status: null }, { status: 'R105' }, { status: 'W105' },
+          ...(includeF105 ? [{ status: 'F105' }] : []),
+        ],
       },
       select: {
         id: true,

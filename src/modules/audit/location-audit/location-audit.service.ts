@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { nextAuditNo } from '../shared/audit-number.util';
@@ -53,6 +53,8 @@ function readBinOperators(raw: string | undefined, rows: LocationAuditUploadRow[
 
 @Injectable()
 export class LocationAuditService {
+  private readonly logger = new Logger(LocationAuditService.name);
+
   constructor(private readonly prisma: PrismaService, private readonly operators: AuditOperatorsService) {}
 
   private searchTerm(search: string) {
@@ -243,6 +245,56 @@ export class LocationAuditService {
     return { message: 'Location Audit fetched successfully.', data };
   }
 
+  async reassign(id: number, operatorId: number, actor: { userId: number; name: string }) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Use the same parent-row lock as the handheld download and submission paths.
+      // Reassignment and download cannot both succeed with different operators.
+      const [locked] = await tx.$queryRaw<{ id: number }[]>`
+        SELECT "id" FROM "LocationAudit" WHERE "id" = ${id} FOR UPDATE
+      `;
+      if (!locked) throw new NotFoundException('Location Audit was not found.');
+      const audit = await tx.locationAudit.findUniqueOrThrow({
+        where: { id },
+        select: {
+          id: true, auditNo: true, status: true,
+          bins: { select: { operatorId: true, operatorName: true, downloadedAt: true,
+            downloadOwnerId: true, uploadedAt: true, submissionId: true } },
+        },
+      });
+      if (audit.status !== AUDIT_STATUS.ASSIGNED ||
+          audit.bins.some((bin) => bin.downloadedAt || bin.downloadOwnerId || bin.uploadedAt || bin.submissionId)) {
+        throw new ConflictException({
+          code: 'LOCATION_AUDIT_NOT_REASSIGNABLE',
+          message: 'Only ASSIGNED Location Audits that have not been downloaded can be reassigned.',
+        });
+      }
+      if (!audit.bins.length) throw new ConflictException('This Location Audit has no bins to reassign.');
+      const operator = await this.operators.getOperatorOrThrow(operatorId, AUDIT_TYPE.LOCATION_AUDIT, tx);
+      const changed = audit.bins.some((bin) => bin.operatorId !== operator.id || bin.operatorName !== operator.name);
+      if (changed) {
+        // Location Audit stores the operator on every bin, not on the parent audit.
+        await tx.locationAuditBin.updateMany({
+          where: { auditId: id },
+          data: { operatorId: operator.id, operatorName: operator.name },
+        });
+      }
+      return {
+        changed, previousOperators: [...new Set(audit.bins.map((bin) => `${bin.operatorName} (${bin.operatorId})`))],
+        data: { id: audit.id, auditNo: audit.auditNo, status: audit.status,
+          operatorId: operator.id, operatorName: operator.name, storageBinCount: audit.bins.length },
+      };
+    });
+    if (result.changed) {
+      this.logger.log(`Location Audit ${result.data.auditNo} re-assigned by ${actor.name} (${actor.userId}): ${result.previousOperators.join(', ')} -> ${result.data.operatorName} (${result.data.operatorId})`);
+    }
+    return {
+      message: result.changed
+        ? `All ${result.data.storageBinCount} bin(s) re-assigned to ${result.data.operatorName}.`
+        : `All bins are already assigned to ${result.data.operatorName}.`,
+      data: result.data,
+    };
+  }
+
   async findAll({ page, limit, search, status, createdAt }: ListFilters) {
     const term = search?.trim().replace(/[\\%_]/g, '\\$&');
     const matches = { contains: term, mode: 'insensitive' as const };
@@ -270,7 +322,9 @@ export class LocationAuditService {
         include: {
           bins: {
             orderBy: { storageBin: 'asc' },
-            select: { storageBin: true, operatorId: true, operatorName: true, _count: { select: { expectedOrders: true } } },
+            select: { storageBin: true, operatorId: true, operatorName: true, downloadedAt: true,
+              downloadOwnerId: true, uploadedAt: true, submissionId: true,
+              _count: { select: { expectedOrders: true } } },
           },
         },
       }),
@@ -285,6 +339,8 @@ export class LocationAuditService {
         return {
           ...audit,
           operatorId: assigned.size === 1 ? bins[0].operatorId : null,
+          canReassign: bins.length > 0 && bins.every((bin) =>
+            !bin.downloadedAt && !bin.downloadOwnerId && !bin.uploadedAt && !bin.submissionId),
           operatorName: [...assigned.values()].map((bin) => bin.operatorName).join(', '),
           storageBinCount: bins.length,
           storageBins: bins.map((bin, index) => ({ sequenceNo: index + 1, storageBin: bin.storageBin })),

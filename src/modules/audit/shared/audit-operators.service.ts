@@ -74,8 +74,8 @@ export class AuditOperatorsService {
     return { valid, notFound, notOperator, notGranted };
   }
 
-  async getOperatorOrThrow(id: number, auditType: AuditType): Promise<AuditOperator> {
-    const { valid, notFound, notOperator, notGranted } = await this.checkOperatorIds([id], auditType);
+  async getOperatorOrThrow(id: number, auditType: AuditType, db: Pick<PrismaService, 'user'> = this.prisma): Promise<AuditOperator> {
+    const { valid, notFound, notOperator, notGranted } = await this.checkOperatorIds([id], auditType, db);
     if (notFound.length) {
       throw new BadRequestException({
         code: 'OPERATOR_NOT_FOUND',

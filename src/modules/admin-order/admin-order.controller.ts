@@ -168,10 +168,11 @@ export class AdminOrderController {
   @Get('active-export-list')
   @Roles('ADMIN', 'USER')
   @ApiOperation({
-    summary: 'Fetch specific columns for Active Orders (NULL, R105, W105)',
+    summary: 'Fetch Active Orders (NULL, R105, W105; optionally F105 for ADMIN)',
   })
-  async fetchActiveOrders() {
-    return this.service.fetchActiveOrders();
+  @ApiQuery({ name: 'includeF105', required: false, type: Boolean })
+  async fetchActiveOrders(@Query('includeF105') includeF105: string, @Req() req: AuthRequest) {
+    return this.service.fetchActiveOrders(includeF105 === 'true' && req.user.role === 'ADMIN');
   }
 
   @Post('excel-import')

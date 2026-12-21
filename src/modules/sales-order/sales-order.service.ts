@@ -245,6 +245,24 @@ export class SalesOrderService {
       }
     });
 
+    for (const header of ['Special Remarks', 'Additional Remarks', 'Label Remarks']) {
+      const column = worksheet.columns.find((c) => c.header === header);
+      if (!column) continue;
+      const totalRows = orders.length + BLANK_ROWS_COUNT + 1;
+      for (let row = 2; row <= totalRows; row++) {
+        worksheet.getCell(`${column.letter}${row}`).dataValidation = {
+          type: 'textLength',
+          operator: 'lessThanOrEqual',
+          allowBlank: true,
+          formulae: [15],
+          showErrorMessage: true,
+          errorStyle: 'stop',
+          errorTitle: 'Remarks too long',
+          error: `${header} must not exceed 15 characters.`,
+        };
+      }
+    }
+
     const buffer = await workbook.xlsx.writeBuffer();
     return Buffer.from(buffer as ArrayBuffer);
   }
@@ -444,6 +462,21 @@ export class SalesOrderService {
       plantCode = extractText(plantCode);
 
       const rowErrors: string[] = [];
+      // Validate the exact extracted text before any row is queued for upsert.
+      const remarks = {
+        specialRemarks: extractText(specialRemarks),
+        additionalRemarks: extractText(additionalRemarks),
+        labelRemarks: extractText(labelRemarks),
+      };
+      for (const [label, value] of [
+        ['Special Remarks', remarks.specialRemarks],
+        ['Additional Remarks', remarks.additionalRemarks],
+        ['Label Remarks', remarks.labelRemarks],
+      ]) {
+        if (value.length > 15) {
+          rowErrors.push(`${label} must not exceed 15 characters.`);
+        }
+      }
 
       let productNameRaw = extractText(product).trim();
       if (!productNameRaw) productNameRaw = 'FA';
@@ -559,9 +592,9 @@ export class SalesOrderService {
           salesZoneId,
           customerId,
           customerName: customerNameRaw,
-          specialRemarks: extractText(specialRemarks) || null,
-          additionalRemarks: extractText(additionalRemarks) || null,
-          labelRemarks: extractText(labelRemarks) || null,
+          specialRemarks: remarks.specialRemarks || null,
+          additionalRemarks: remarks.additionalRemarks || null,
+          labelRemarks: remarks.labelRemarks || null,
           address: customerAddress,
           userId,
         });

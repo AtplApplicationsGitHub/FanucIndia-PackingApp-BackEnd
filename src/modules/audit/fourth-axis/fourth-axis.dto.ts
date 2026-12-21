@@ -23,3 +23,10 @@ export class ReleaseFourthAxisDto extends FourthAxisPreviewDto {
   @Max(2147483647)
   operatorId!: number;
 }
+
+export class ReassignFourthAxisDto {
+  @IsInt()
+  @Min(1)
+  @Max(2147483647)
+  operatorId!: number;
+}

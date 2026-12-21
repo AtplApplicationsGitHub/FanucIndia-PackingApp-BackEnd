@@ -52,6 +52,7 @@ type AuditListSourceRow = {
   status: string;
   operatorId: number | null;
   operatorName: string;
+  canReassign?: boolean;
   createdByName: string;
   createdAt: Date;
   storageBinCount: number;
@@ -215,6 +216,7 @@ export class AuditService {
         const result = await this.fourthAxisAudits.findAll({ ...filters, createdAt });
         rows = result.data.map((audit) => this.toListRow(auditType, {
           ...audit, storageBinCount: 0, storageBins: [],
+          canReassign: !audit.downloadedAt && !audit.downloadOwnerId && !audit.uploadedAt && !audit.submissionId,
         }, { fileName: audit.fileName, expectedTagCount: audit._count.lines }));
         pagination = result.pagination;
         statusCounts = result.statusCounts;
@@ -251,7 +253,7 @@ export class AuditService {
       createdByName: row.createdByName,
       createdAt: row.createdAt,
       actions: {
-        canReassign: (auditType === AUDIT_TYPE.BOM_COMPLETENESS || auditType === AUDIT_TYPE.CYCLE_COUNT) && editable,
+        canReassign: editable && row.canReassign !== false,
         canDelete: DELETABLE_AUDIT_TYPES.includes(auditType) && editable,
         canDownloadReport:
           (auditType === AUDIT_TYPE.BOM_COMPLETENESS || auditType === AUDIT_TYPE.CYCLE_COUNT) && REPORT_READY_STATUSES.includes(row.status),
