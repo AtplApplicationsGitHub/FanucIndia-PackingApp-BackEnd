@@ -64,7 +64,7 @@ export class FreeStockController {
   ) {}
 
   @Get('reservation-preview-activity')
-  @Roles('SALES')
+  @Roles('ADMIN', 'SALES')
   @ApiOperation({
     summary:
       'Check preview activity and availability for visible open stock rows',
@@ -358,6 +358,7 @@ export class FreeStockController {
       dto.reservationIds,
       dto.recipientId,
       Number(req.user.userId),
+      dto.expectedOwners,
     );
   }
 

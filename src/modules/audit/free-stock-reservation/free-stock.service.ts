@@ -17,6 +17,7 @@ import type {
   FreeStockQueryDto,
   ReserveFreeStockDto,
   SelectedFreeStockDto,
+  TransferExpectedOwnerDto,
 } from './free-stock.dto';
 import {
   normalizeReservationLines,
@@ -1097,7 +1098,7 @@ export class FreeStockService {
       canTransfer:
         actor.role === 'ADMIN' &&
         item.status === 'RESERVED' &&
-        reservation?.reservedById === actor.id &&
+        !!reservation &&
         !reservation.releasedAt &&
         !reservation.closedAt,
     };
@@ -1560,6 +1561,10 @@ export class FreeStockService {
             actorName: actor.name,
             ownerId: owner.id,
             ownerName: owner.name,
+            metadata: {
+              eventType: 'ALLOCATION',
+              previousOwners: [],
+            },
           },
         });
       }
@@ -1577,34 +1582,92 @@ export class FreeStockService {
     });
   }
 
-  async transfer(ids: number[], recipientId: number, userId: number) {
+  async transfer(
+    ids: number[],
+    recipientId: number,
+    userId: number,
+    expectedOwners?: TransferExpectedOwnerDto[],
+  ) {
     const actor = await this.actor(userId, ['ADMIN']);
-    if (recipientId === actor.id) {
-      throw new BadRequestException(
-        'Choose another user to receive these reservations.',
-      );
-    }
     const owner = await this.actor(recipientId);
+
     this.requireSalesZone(owner);
+
+    // Preserve the ownership restriction for older API clients.
+    const expectedOwnerMap = new Map(
+      expectedOwners
+        ? expectedOwners.map((row) => [row.reservationId, row.ownerId] as const)
+        : ids.map((id) => [id, actor.id] as const),
+    );
+
+    if (
+      (expectedOwners && expectedOwners.length !== ids.length) ||
+      expectedOwnerMap.size !== ids.length ||
+      ids.some((id) => !expectedOwnerMap.has(id))
+    ) {
+      throw new BadRequestException('Invalid reservation ownership details.');
+    }
 
     return this.locked(async (tx) => {
       for (let offset = 0; offset < ids.length; offset += 500) {
         const chunk = ids.slice(offset, offset + 500);
-        const changed = await tx.freeStockReservation.updateMany({
+
+        const reservations = await tx.freeStockReservation.findMany({
           where: {
             id: { in: chunk },
-            reservedById: actor.id,
             releasedAt: null,
             closedAt: null,
             stockItem: { status: 'RESERVED' },
           },
-          data: this.ownerFields(owner),
+          select: {
+            id: true,
+            reservedById: true,
+            reservedByName: true,
+          },
         });
-        if (changed.count !== chunk.length) {
+
+        if (reservations.length !== chunk.length) {
           throw new ConflictException(
-            'Every selected reservation must still be active and owned by you. Nothing was transferred.',
+            'One or more selected reservations are no longer active. Nothing was transferred.',
           );
         }
+
+        if (
+          reservations.some(
+            (row) => expectedOwnerMap.get(row.id) !== row.reservedById,
+          )
+        ) {
+          throw new ConflictException(
+            'Reservation ownership has changed. Please refresh and try again.',
+          );
+        }
+
+        if (reservations.some((row) => row.reservedById === owner.id)) {
+          throw new BadRequestException(
+            'The recipient already owns one or more selected reservations.',
+          );
+        }
+
+        const changed = await tx.freeStockReservation.updateMany({
+          where: {
+            id: { in: chunk },
+            releasedAt: null,
+            closedAt: null,
+            stockItem: { status: 'RESERVED' },
+            OR: reservations.map((row) => ({
+              id: row.id,
+              reservedById: row.reservedById,
+            })),
+          },
+          data: this.ownerFields(owner),
+        });
+
+        if (changed.count !== chunk.length) {
+          throw new ConflictException(
+            'Reservations changed during transfer. Nothing was transferred.',
+          );
+        }
+
         await tx.freeStockReservationOwnershipEvent.create({
           data: {
             reservationIds: chunk,
@@ -1612,12 +1675,23 @@ export class FreeStockService {
             actorName: actor.name,
             ownerId: owner.id,
             ownerName: owner.name,
+            metadata: {
+              eventType: 'TRANSFER',
+              previousOwners: reservations.map((row) => ({
+                reservationId: row.id,
+                previousOwnerId: row.reservedById,
+                previousOwnerName: row.reservedByName,
+              })),
+            },
           },
         });
       }
+
       return {
         message: `Transferred ${ids.length} reservation(s) to ${owner.name}.`,
-        data: { transferredRows: ids.length },
+        data: {
+          transferredRows: ids.length,
+        },
       };
     });
   }

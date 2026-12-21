@@ -161,7 +161,9 @@ export class ReserveFreeStockDto extends FreeStockReservationOwnerDto {
 }
 
 export class SelectedFreeStockReservationLineDto extends FreeStockReservationLineDto {
-  @ApiProperty({ description: 'ID of the exact stock row selected in the table.' })
+  @ApiProperty({
+    description: 'ID of the exact stock row selected in the table.',
+  })
   @IsInt()
   @Min(1)
   @Max(2147483647)
@@ -205,6 +207,15 @@ export class ReleaseFreeStockDto {
   @Min(1, { each: true })
   reservationIds!: number[];
 }
+export class TransferExpectedOwnerDto {
+  @IsInt()
+  @Min(1)
+  reservationId!: number;
+
+  @IsInt()
+  @Min(1)
+  ownerId!: number;
+}
 export class TransferFreeStockDto extends ReleaseFreeStockDto {
   @ApiProperty({
     description: 'Admin or Sales user who will receive these reservations.',
@@ -213,8 +224,17 @@ export class TransferFreeStockDto extends ReleaseFreeStockDto {
   @Min(1)
   @Max(2147483647)
   recipientId!: number;
-}
 
+  @ApiPropertyOptional({
+    type: [TransferExpectedOwnerDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => TransferExpectedOwnerDto)
+  expectedOwners?: TransferExpectedOwnerDto[];
+}
 export class FreeStockSoDto {
   @ApiProperty()
   @IsString()
