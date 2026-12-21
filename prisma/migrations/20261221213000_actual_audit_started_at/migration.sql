@@ -1,0 +1,2 @@
+ALTER TABLE "LocationAuditBin" ADD COLUMN "startedAt" TIMESTAMPTZ(3);
+ALTER TABLE "FourthAxisAudit" ADD COLUMN "startedAt" TIMESTAMPTZ(3);

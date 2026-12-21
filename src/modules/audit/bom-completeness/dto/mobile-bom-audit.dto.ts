@@ -25,7 +25,7 @@ import {
 
 export class StartBomAuditDto {
   @ApiProperty({
-    description: 'Time the operator opened the audit on the handheld (ISO-8601 UTC)',
+    description: 'Time the operator first scanned an item on the handheld (ISO-8601 UTC)',
     example: '2026-10-14T06:00:00.000Z',
   })
   @IsISO8601({ strict: true }, { message: 'startedAt must be an ISO-8601 date-time' })
@@ -138,9 +138,10 @@ export class SubmitBomAuditDto {
   @Matches(/^[A-Za-z0-9-]+$/, { message: 'clientSubmissionId may contain only letters, digits and "-"' })
   clientSubmissionId!: string;
 
-  @ApiProperty({ example: '2026-10-14T06:00:00.000Z' })
+  @ApiPropertyOptional({ example: '2026-10-14T06:00:00.000Z', nullable: true, description: 'Actual first scan time; absent when no item was scanned.' })
+  @IsOptional()
   @IsISO8601({ strict: true }, { message: 'startedAt must be an ISO-8601 date-time' })
-  startedAt!: string;
+  startedAt?: string | null;
 
   @ApiProperty({
     description: 'Time Submit was pressed on the handheld. Saved as the audit completion time when this submit uploads the last location.',

@@ -261,7 +261,7 @@ export class CycleCountAuditMobileService {
   }
 
   async submit(id: number, dto: SubmitCycleCountAuditDto, operator: CycleCountAuditOperator) {
-    const startedAt = this.toDate(dto.startedAt, 'startedAt');
+    const startedAt = dto.startedAt ? this.toDate(dto.startedAt, 'startedAt') : null;
     const completedAt = this.toDate(dto.completedAt, 'completedAt');
 
     const totalLines = dto.locations.reduce((sum, l) => sum + l.materials.length, 0);

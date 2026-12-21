@@ -2,13 +2,26 @@ import { RequireAuditModule } from '../shared/audit-module-access.guard';
 import { AUDIT_TYPE } from '../shared/audit.constants';
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { IsArray, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { IsArray, IsISO8601, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import { AuthRequest } from '../../auth/types/auth-request.type';
 import { Roles } from '../../auth/roles.decorator';
 import { readAuditDownloadOwner } from '../shared/audit-download-owner';
 import { LocationAuditMobileService } from './location-audit-mobile.service';
 
+class StartLocationRackDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9]+$/)
+  masterBarcode!: string;
+
+  @IsISO8601({ strict: true })
+  startedAt!: string;
+}
+
 class SubmitLocationBinDto {
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  startedAt?: string | null;
+
   @ApiProperty({ example: '111111111111111' })
   @IsString()
   @Matches(/^[A-Za-z0-9]+$/)
@@ -55,6 +68,12 @@ export class LocationAuditMobileController {
   @ApiOperation({ summary: 'Download assigned bins and expected orders. First download locks audit deletion.' })
   download(@Param('id', ParseIntPipe) id: number, @Req() req: AuthRequest) {
     return this.mobile.download(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']));
+  }
+
+  @Post(':id/racks/start')
+  @HttpCode(200)
+  startRack(@Param('id', ParseIntPipe) id: number, @Body() dto: StartLocationRackDto, @Req() req: AuthRequest) {
+    return this.mobile.startRack(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']), dto);
   }
 
   @Post(':id/racks/submit')

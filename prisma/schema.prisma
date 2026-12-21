@@ -1126,6 +1126,7 @@ model LocationAuditBin {
   operatorId     Int?
   operatorName   String
   downloadedAt   DateTime?                    @db.Timestamptz(3)
+  startedAt DateTime? @db.Timestamptz(3)
   downloadOwnerId String?                     @db.Uuid
   uploadedAt     DateTime?                    @db.Timestamptz(3)
   submissionId  String?                      @db.VarChar(36)
@@ -1218,6 +1219,7 @@ model FourthAxisAudit {
   createdBy     User?                @relation("FourthAxisAuditCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   lines         FourthAxisAuditLine[]
   downloadedAt DateTime?            @db.Timestamptz(3)
+  startedAt DateTime? @db.Timestamptz(3)
   downloadOwnerId String?            @db.Uuid
   uploadedAt   DateTime?             @db.Timestamptz(3)
   submissionId String?              @db.Uuid

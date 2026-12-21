@@ -319,16 +319,16 @@ export class LocationAuditReconciliationService {
     };
 
     sectionTitle(1, 'Location Audit Report', 14);
-    // The first download is the server-recorded start of a Location Audit.
-    const firstDownload = audit.bins.reduce<Date | null>((earliest, bin) =>
-      bin.downloadedAt && (!earliest || bin.downloadedAt < earliest) ? bin.downloadedAt : earliest,
+    // The earliest actual scan across all operators and bins is the audit start.
+    const firstStart = audit.bins.reduce<Date | null>((earliest, bin) =>
+      bin.startedAt && (!earliest || bin.startedAt < earliest) ? bin.startedAt : earliest,
     null);
     const details: [string, ExcelJS.CellValue, string, ExcelJS.CellValue][] = [
       ['Audit No', summary.auditNo, 'Audit Name', summary.auditName],
       ['Plant Code', summary.plantCode, 'Status', AUDIT_STATUS_LABELS[summary.status as AuditStatus] ?? summary.status],
       ['Operator', summary.operatorName, 'Uploaded File', summary.fileName],
       ['Created By', audit.createdByName, 'Created On (IST)', formatReportTime(summary.createdAt)],
-      ['Started On (IST)', formatReportTime(firstDownload), 'Submitted On (IST)', formatReportTime(summary.submittedAt)],
+      ['Started On (IST)', formatReportTime(firstStart), 'Submitted On (IST)', formatReportTime(summary.submittedAt)],
       ['Closed By', summary.closedByName ?? '—', 'Closed On (IST)', formatReportTime(summary.closedAt)],
       ['Expected Orders', summary.expectedComponents, 'Scanned Codes', summary.scannedComponents],
       ['Open Discrepancies', summary.openVariances, 'Resolved Discrepancies', summary.resolvedVariances],

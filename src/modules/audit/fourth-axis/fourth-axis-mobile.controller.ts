@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiTags } from '@nestjs/swagger';
-import { IsArray, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { IsArray, IsISO8601, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import { Roles } from '../../auth/roles.decorator';
 import { AuthRequest } from '../../auth/types/auth-request.type';
 import { readAuditDownloadOwner } from '../shared/audit-download-owner';
@@ -8,7 +8,16 @@ import { RequireAuditModule } from '../shared/audit-module-access.guard';
 import { AUDIT_TYPE } from '../shared/audit.constants';
 import { FourthAxisMobileService } from './fourth-axis-mobile.service';
 
+class FourthAxisStartDto {
+  @IsISO8601({ strict: true })
+  startedAt!: string;
+}
+
 class FourthAxisSubmitDto {
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  startedAt?: string | null;
+
   @IsUUID('4')
   submissionId!: string;
 
@@ -38,9 +47,15 @@ export class FourthAxisMobileController {
     return this.service.download(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']));
   }
 
+  @Post(':id/start')
+  @HttpCode(200)
+  start(@Param('id', ParseIntPipe) id: number, @Body() dto: FourthAxisStartDto, @Req() req: AuthRequest) {
+    return this.service.start(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']), dto.startedAt);
+  }
+
   @Post(':id/submit')
   @HttpCode(200)
   submit(@Param('id', ParseIntPipe) id: number, @Body() dto: FourthAxisSubmitDto, @Req() req: AuthRequest) {
-    return this.service.submit(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']), dto.submissionId, dto.codes);
+    return this.service.submit(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']), dto.submissionId, dto.codes, dto.startedAt);
   }
 }

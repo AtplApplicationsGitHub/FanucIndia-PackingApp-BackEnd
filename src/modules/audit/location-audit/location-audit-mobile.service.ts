@@ -139,11 +139,31 @@ export class LocationAuditMobileService {
     return { message: 'Location Audit downloaded.', data };
   }
 
+  async startRack(id: number, operatorId: number, ownerId: string | null, input: { masterBarcode: string; startedAt: string }) {
+    if (!ownerId) throw new BadRequestException('X-Audit-Device-Id is required.');
+    await this.prisma.$transaction(async (tx) => {
+      const audit = await this.lockAudit(tx, id);
+      const bins = await tx.locationAuditBin.findMany({
+        where: { auditId: id, operatorId, masterBarcode: { equals: input.masterBarcode, mode: 'insensitive' }, uploadedAt: null },
+      });
+      if (!bins.length) throw new ForbiddenException('This rack is not assigned to you or was already submitted.');
+      for (const bin of bins) assertAuditDownloadOwner(bin.downloadOwnerId, ownerId);
+      if (audit.status !== AUDIT_STATUS.IN_PROGRESS || bins.some((bin) => !bin.downloadedAt || bin.downloadOwnerId !== ownerId)) {
+        throw new ConflictException('Download the assigned rack on this device before scanning.');
+      }
+      await tx.locationAuditBin.updateMany({
+        where: { id: { in: bins.map((bin) => bin.id) }, startedAt: null },
+        data: { startedAt: new Date(input.startedAt) },
+      });
+    });
+    return { message: 'Rack start time saved.' };
+  }
+
   async submitRack(
     id: number,
     operatorId: number,
     ownerId: string | null,
-    input: { masterBarcode: string; submissionId: string; codes: string[]; manualCodes?: string[] },
+    input: { masterBarcode: string; submissionId: string; codes: string[]; manualCodes?: string[]; startedAt?: string | null },
   ) {
     const codes = [...new Set(input.codes.map((code) => code.trim().toUpperCase()))].sort();
     const manualCodes = normalizedManualCodes(codes, input.manualCodes);
@@ -204,6 +224,7 @@ export class LocationAuditMobileService {
           where: { id: bin.id },
           data: {
             uploadedAt,
+            startedAt: bin.startedAt ?? (input.startedAt ? new Date(input.startedAt) : null),
             submissionId: input.submissionId,
             scanResult: {
               ...scanResult,
@@ -226,7 +247,7 @@ export class LocationAuditMobileService {
     binId: number,
     operatorId: number,
     ownerId: string | null,
-    input: { masterBarcode: string; submissionId: string; codes: string[]; manualCodes?: string[] },
+    input: { masterBarcode: string; submissionId: string; codes: string[]; manualCodes?: string[]; startedAt?: string | null },
   ) {
     const codes = [...new Set(input.codes.map((code) => code.trim().toUpperCase()))];
     const manualCodes = normalizedManualCodes(codes, input.manualCodes);
@@ -257,7 +278,7 @@ export class LocationAuditMobileService {
       const uploadedAt = new Date();
       await tx.locationAuditBin.update({
         where: { id: binId },
-        data: { uploadedAt, submissionId: input.submissionId, scanResult: { ...result, manualCodes } },
+        data: { uploadedAt, startedAt: bin.startedAt ?? (input.startedAt ? new Date(input.startedAt) : null), submissionId: input.submissionId, scanResult: { ...result, manualCodes } },
       });
       const remaining = await tx.locationAuditBin.count({ where: { auditId: id, uploadedAt: null } });
       const auditStatus = remaining ? AUDIT_STATUS.IN_PROGRESS : AUDIT_STATUS.RECONCILIATION_PENDING;

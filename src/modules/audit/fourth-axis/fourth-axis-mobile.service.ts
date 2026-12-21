@@ -52,7 +52,22 @@ export class FourthAxisMobileService {
     return { data };
   }
 
-  async submit(id: number, operatorId: number, ownerId: string | null, submissionId: string, codes: string[]) {
+  async start(id: number, operatorId: number, ownerId: string | null, startedAt: string) {
+    const device = this.requireDevice(ownerId);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "FourthAxisAudit" WHERE id = ${id} AND "operatorId" = ${operatorId} FOR UPDATE`;
+      const audit = await tx.fourthAxisAudit.findFirst({ where: { id, operatorId } });
+      if (!audit) throw new NotFoundException('This 4th Axis audit is not assigned to you.');
+      assertAuditDownloadOwner(audit.downloadOwnerId, device);
+      if (audit.status !== AUDIT_STATUS.IN_PROGRESS || audit.downloadOwnerId !== device || !audit.downloadedAt) {
+        throw new ConflictException('Download the audit on this device before scanning.');
+      }
+      if (!audit.startedAt) await tx.fourthAxisAudit.update({ where: { id }, data: { startedAt: new Date(startedAt) } });
+    });
+    return { message: 'Audit start time saved.' };
+  }
+
+  async submit(id: number, operatorId: number, ownerId: string | null, submissionId: string, codes: string[], startedAt?: string | null) {
     const device = this.requireDevice(ownerId);
     const data = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "FourthAxisAudit" WHERE id = ${id} AND "operatorId" = ${operatorId} FOR UPDATE`;
@@ -81,6 +96,7 @@ export class FourthAxisMobileService {
         data: {
           status: AUDIT_STATUS.RECONCILIATION_PENDING,
           uploadedAt: new Date(),
+          startedAt: audit.startedAt ?? (startedAt ? new Date(startedAt) : null),
           submissionId,
           scanResult: result,
         },
