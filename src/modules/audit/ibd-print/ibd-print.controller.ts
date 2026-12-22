@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  ForbiddenException,
   HttpCode,
   HttpStatus,
   Param,
@@ -61,6 +62,7 @@ export class IbdPrintController {
   ) {}
 
   @Get()
+  @Roles('ADMIN', 'USER')
   @ApiOperation({
     summary: 'List IBD Print uploads',
     description:
@@ -107,6 +109,7 @@ export class IbdPrintController {
   }
 
   @Get(':id')
+  @Roles('ADMIN', 'USER')
   @ApiOperation({
     summary: 'View and search rows from one upload',
     description:
@@ -163,6 +166,7 @@ export class IbdPrintController {
   }
 
   @Post(':id/print')
+  @Roles('ADMIN', 'USER')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Send IBD labels to a LAN printer',
@@ -178,6 +182,11 @@ export class IbdPrintController {
     @Body() dto: IbdLanPrintDto,
     @Req() req: AuthRequest,
   ) {
+    // Mobile operators print invoice-scoped row selections only; preserve the
+    // existing administrator-only full-upload print workflow.
+    if (req.user.role === 'USER' && dto.mode === 'ALL') {
+      throw new ForbiddenException('Select invoice rows to print.');
+    }
     return this.labels.print(id, dto, Number(req.user.userId), req.user.name);
   }
 

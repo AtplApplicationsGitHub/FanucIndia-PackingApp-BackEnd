@@ -174,7 +174,7 @@ export class IbdPrintService {
     });
   }
 
-  async list({ page, limit, search, uploadedDate }: IbdPrintUploadQueryDto) {
+  async list({ page, limit, search, uploadedDate, includeInvoiceStatus }: IbdPrintUploadQueryDto) {
     const term = searchTerm(search);
     const where: Prisma.IbdPrintUploadWhereInput = {};
     if (uploadedDate) {
@@ -223,10 +223,36 @@ export class IbdPrintService {
           values.add(invoice);
           invoicesByUpload.set(uploadId, values);
         }
+        // Optional mobile-only summary. Use row delivery logs, including full-upload
+        // jobs, rather than the file-level print flag which ignores selected prints.
+        const summariesByUpload = new Map<number, Map<string, { invoiceNumber: string; rowCount: number; printedCount: number; invoiceValues: string[] }>>();
+        if (includeInvoiceStatus === 'true' && uploads.length) {
+          const fileSent = new Set(uploads.filter((upload) =>
+            logs(upload.printLogs).some((entry) => entry.mode === 'ALL' && entry.status === 'SENT' && entry.printedAt),
+          ).map((upload) => upload.id));
+          const rows = await tx.ibdPrintRow.findMany({
+            where: { uploadId: { in: uploads.map(({ id }) => id) }, fjInvoice: { not: null } },
+            select: { uploadId: true, fjInvoice: true, printLogs: true },
+          });
+          for (const row of rows) {
+            const invoiceNumber = row.fjInvoice?.trim();
+            if (!invoiceNumber) continue;
+            const group = summariesByUpload.get(row.uploadId) ?? new Map<string, { invoiceNumber: string; rowCount: number; printedCount: number; invoiceValues: string[] }>();
+            const summary = group.get(invoiceNumber) ?? { invoiceNumber, rowCount: 0, printedCount: 0, invoiceValues: [] };
+            if (row.fjInvoice !== null && !summary.invoiceValues.includes(row.fjInvoice)) summary.invoiceValues.push(row.fjInvoice);
+            summary.rowCount++;
+            if (fileSent.has(row.uploadId) || latestPrint(row.printLogs).printedAt) summary.printedCount++;
+            group.set(invoiceNumber, summary);
+            summariesByUpload.set(row.uploadId, group);
+          }
+        }
         return {
           data: uploads.map((upload) => ({
             ...uploadSummary(upload),
             invoiceNumbers: [...(invoicesByUpload.get(upload.id) ?? [])],
+            ...(includeInvoiceStatus === 'true' ? {
+              invoiceSummaries: [...(summariesByUpload.get(upload.id)?.values() ?? [])],
+            } : {}),
           })),
           pagination: pagination(page, limit, total),
         };
@@ -235,9 +261,10 @@ export class IbdPrintService {
     );
   }
 
-  async detail(uploadId: number, { page, limit, search }: IbdPrintQueryDto) {
+  async detail(uploadId: number, { page, limit, search, invoiceNumber }: IbdPrintQueryDto) {
     const term = searchTerm(search);
     const where: Prisma.IbdPrintRowWhereInput = { uploadId };
+    if (invoiceNumber !== undefined) where.fjInvoice = { equals: invoiceNumber };
     if (term) {
       where.OR = IBD_PRINT_FIELDS.map((field) => ({
         [field]: { contains: term, mode: 'insensitive' },
