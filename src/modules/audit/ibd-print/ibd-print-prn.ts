@@ -18,6 +18,8 @@ const EPC_HEX_LENGTH = 24;
 const PC_WRITE = 'RFID WRITE,0,H,0,4,PC,"3400"';
 const EPC_WRITE = `RFID WRITE,0,H,0,${EPC_HEX_LENGTH},EPC,"@@rfidEpc@@"`;
 const PRINT_COMMAND = 'PRINT @@quantity@@,1';
+// Permit the vendor's one fixed RFID caption without allowing arbitrary static fields.
+const RFID_CAPTION = /^TEXT\s+\d+,\s*\d+,\s*"[A-Za-z0-9_.-]+",\s*(?:0|90|180|270),\s*\d+,\s*\d+,\s*"RFID"$/;
 
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
@@ -170,9 +172,14 @@ function validateTemplate(template: string): string[] {
       }
     }
   }
-  if (count(/^TEXT\s/i) !== TEXT_FIELDS.length || count(/^QRCODE\s/i) !== QR_FIELDS.length) {
+  const rfidCaptionCount = count(RFID_CAPTION);
+  if (
+    rfidCaptionCount > 1 ||
+    count(/^TEXT\s/i) !== TEXT_FIELDS.length + rfidCaptionCount ||
+    count(/^QRCODE\s/i) !== QR_FIELDS.length
+  ) {
     throw new InternalServerErrorException(
-      'The SFTP IBDRFID PRN must not contain additional hardcoded label text or QR codes.',
+      'The SFTP IBDRFID PRN allows only one optional fixed RFID caption and no other additional hardcoded label text or QR codes.',
     );
   }
   return lines;
