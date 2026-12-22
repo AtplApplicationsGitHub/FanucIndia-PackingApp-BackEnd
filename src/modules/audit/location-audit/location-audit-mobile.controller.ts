@@ -10,7 +10,7 @@ import { LocationAuditMobileService } from './location-audit-mobile.service';
 
 class StartLocationRackDto {
   @IsString()
-  @Matches(/^[A-Za-z0-9]+$/)
+  @Matches(/^[\x21-\x7E]+$/)
   masterBarcode!: string;
 
   @IsISO8601({ strict: true })
@@ -24,7 +24,7 @@ class SubmitLocationBinDto {
 
   @ApiProperty({ example: '111111111111111' })
   @IsString()
-  @Matches(/^[A-Za-z0-9]+$/)
+  @Matches(/^[\x21-\x7E]+$/)
   masterBarcode!: string;
 
   @ApiProperty({ example: '97b6e547-217b-4aca-b5be-0fc984a20db9' })

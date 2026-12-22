@@ -60,10 +60,18 @@ export class LocationAuditReconciliationService {
     }
     let nextId = 1;
     const byBin = new Map<number, Line[]>();
+    // Rack-wide submissions keep manual read metadata on the first bin only.
+    const manualBySubmission = new Map<string, Set<string>>();
+    for (const bin of audit.bins) {
+      const scan = bin.scanResult as { rackSubmissionCodes?: string[]; manualCodes?: string[] } | null;
+      if (bin.submissionId && Array.isArray(scan?.rackSubmissionCodes) && Array.isArray(scan?.manualCodes)) {
+        manualBySubmission.set(bin.submissionId, new Set(scan.manualCodes));
+      }
+    }
     for (const bin of audit.bins) {
       try {
         // IDs address the complete evidence list, before pagination or filtering. In-progress IDs are read-only.
-        byBin.set(bin.id, locationEvidence(bin).map((line) => ({ ...line, id: nextId++ })));
+        byBin.set(bin.id, locationEvidence(bin, audit.rfidTagLength, bin.submissionId ? manualBySubmission.get(bin.submissionId) : undefined).map((line) => ({ ...line, id: nextId++ })));
       } catch {
         throw new ConflictException(`Saved scan evidence is incomplete for storage bin ${bin.storageBin}.`);
       }
@@ -176,7 +184,7 @@ export class LocationAuditReconciliationService {
       (!storageBin || (!line.rackOnly && line.storageBin.toLowerCase() === storageBin)) &&
       (!query.status || query.status === 'ALL' || line.status === query.status) &&
       (!search || [line.rackOnly ? null : line.storageBin, line.masterBarcode, line.soNumber,
-        line.ydNumber, line.scannedCode, line.operatorName].some((value) => value?.toLowerCase().includes(search))),
+        line.ydNumber, line.scannedCode, line.rawScannedCode, line.operatorName].some((value) => value?.toLowerCase().includes(search))),
     );
     const categoryCounts = {
       ALL: rows.length, ALL_EXCEPT_VALID: 0, VALID: 0, EXCESS: 0, MISSING: 0,

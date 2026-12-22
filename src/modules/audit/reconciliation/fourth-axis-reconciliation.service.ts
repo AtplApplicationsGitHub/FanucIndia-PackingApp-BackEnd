@@ -6,6 +6,8 @@ import { AUDIT_STATUS, AUDIT_STATUS_LABELS, AUDIT_TIME_ZONE, AUDIT_TYPE, type Au
 import { reconDecisionLabel, reconSapActionLabel } from '../shared/reconciliation-options';
 import { RECON_ERROR, RECON_LINES_DEFAULT_LIMIT } from '../bom-completeness/bom-reconciliation.service';
 import type { QueryReconciliationLinesDto } from './dto/query-reconciliation-lines.dto';
+import { displayRfidCode } from '../shared/rfid-display-code';
+import { FOURTH_AXIS_TAG_ID_LENGTH } from '../fourth-axis/fourth-axis-scan';
 import type { classifyFourthAxisReads } from '../fourth-axis/fourth-axis-scan';
 
 const include = { lines: { orderBy: { rowNumber: 'asc' } } } satisfies Prisma.FourthAxisAuditInclude;
@@ -17,6 +19,7 @@ type Issue = 'VALID' | 'MISSING' | 'UNKNOWN';
 type Evidence = {
   key: string; expectedLineId: number | null; rowNumber: number | null;
   tagNumber: string; classification: string | null; scannedCodes: string[];
+  rawScannedCodes: string[];
   issueType: Issue | null;
 };
 
@@ -62,16 +65,23 @@ function evidence(audit: Audit): Evidence[] {
     invalidEvidence();
   }
 
+  const numericIds = audit.lines.some((line) => line.tagId != null);
+  const length = numericIds ? FOURTH_AXIS_TAG_ID_LENGTH : audit.rfidTagLength;
   const rows: Evidence[] = audit.lines.map((line) => ({
     key: `line:${line.id}`, expectedLineId: line.id, rowNumber: line.rowNumber,
     tagNumber: line.tagNumber, classification: line.classification?.trim() || null,
-    scannedCodes: matches.get(line.id) ?? [],
+    rawScannedCodes: matches.get(line.id) ?? [],
+    scannedCodes: (matches.get(line.id) ?? []).map((code) =>
+      // Numeric IDs are exact identities, not padded original Tag Numbers.
+      numericIds ? code : displayRfidCode(code, length, [line.tagNumber]),
+    ),
     issueType: !submitted ? null : matches.has(line.id) ? 'VALID' : 'MISSING',
   }));
   for (const code of unknown) {
+    const displayed = displayRfidCode(code, length);
     rows.push({
       key: `read:${code}`, expectedLineId: null, rowNumber: null,
-      tagNumber: code, classification: null, scannedCodes: [code], issueType: 'UNKNOWN',
+      tagNumber: displayed, classification: null, scannedCodes: [displayed], rawScannedCodes: [code], issueType: 'UNKNOWN',
     });
   }
   return rows;
@@ -200,7 +210,7 @@ export class FourthAxisReconciliationService {
       (!query.classification || line.classification === query.classification) &&
       (!query.emptyClassification || (line.expectedLineId !== null && line.classification === null)) &&
       (!query.status || query.status === 'ALL' || line.status === query.status) &&
-      (!search || [line.tagNumber, line.classification, ...line.scannedCodes].some((value) => value?.toLowerCase().includes(search))),
+      (!search || [line.tagNumber, line.classification, ...line.scannedCodes, ...line.rawScannedCodes].some((value) => value?.toLowerCase().includes(search))),
     );
     const categoryCounts = { ALL: rows.length, ALL_EXCEPT_VALID: 0, VALID: 0, MISSING: 0, UNKNOWN: 0 };
     for (const line of rows) {

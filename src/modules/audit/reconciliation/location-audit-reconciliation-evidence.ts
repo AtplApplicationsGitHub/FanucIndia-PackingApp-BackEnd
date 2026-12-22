@@ -1,3 +1,5 @@
+import { displayRfidCode } from '../shared/rfid-display-code';
+
 export const LOCATION_RECON_CATEGORIES = ['EXTRA', 'DUPLICATE', 'AMBIGUOUS'] as const;
 
 type ReadStatus = 'FOUND' | (typeof LOCATION_RECON_CATEGORIES)[number];
@@ -6,6 +8,7 @@ type ScanResult = {
   reads: { code: string; expectedOrderId: number | null; status: ReadStatus }[];
   missingOrderIds: number[];
   rackSubmissionCodes?: string[];
+  manualCodes?: string[];
 };
 
 export type LocationReview = {
@@ -58,19 +61,22 @@ export function readLocationResult(bin: LocationBinEvidence): ScanResult | null 
   return scan;
 }
 
-export function locationEvidence(bin: LocationBinEvidence) {
+export function locationEvidence(bin: LocationBinEvidence, rfidTagLength: number, rackManualCodes: ReadonlySet<string> = new Set()) {
   const scan = readLocationResult(bin);
   if (!scan) return [];
   const orders = new Map(bin.expectedOrders.map((order) => [order.id, order]));
+  const manualCodes = new Set([...rackManualCodes, ...(scan.manualCodes ?? [])]);
   const reviews = bin.reconciliationReviews as Record<string, LocationReview>;
 
   const line = (
     evidenceKey: string,
     issueType: 'VALID' | 'MISSING' | (typeof LOCATION_RECON_CATEGORIES)[number],
     order: ExpectedOrder | undefined,
-    scannedCode: string | null,
+    rawScannedCode: string | null,
     rackOnly = false,
   ) => {
+    const candidates = order ? [order.soNo, ...(order.ydNumber ? [order.ydNumber, `${order.soNo}|${order.ydNumber}`] : [])] : [];
+    const scannedCode = rawScannedCode === null ? null : displayRfidCode(rawScannedCode, rfidTagLength, candidates, manualCodes.has(rawScannedCode));
     const review = issueType === 'VALID' ? undefined : reviews[evidenceKey];
     return {
       binId: bin.id,
@@ -82,6 +88,7 @@ export function locationEvidence(bin: LocationBinEvidence) {
       soNumber: order?.soNo ?? null,
       ydNumber: order?.ydNumber ?? null,
       scannedCode,
+      rawScannedCode,
       // These fields support the shared review components. Location reports use the scan fields above.
       materialCode: order?.soNo ?? scannedCode ?? '',
       expectedQty: issueType === 'VALID' || issueType === 'MISSING' ? 1 : 0,

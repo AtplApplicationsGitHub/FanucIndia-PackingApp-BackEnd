@@ -116,10 +116,15 @@ export class LocationAuditMobileService {
           select: { masterBarcode: true, storageBin: true },
         }),
       ]);
-      const occupied = new Set(auditLevels.map((bin) => `${bin.masterBarcode}:${bin.storageBin.toUpperCase()}`));
+      const occupied = new Set(auditLevels.map((bin) =>
+      JSON.stringify([bin.masterBarcode, bin.storageBin.toUpperCase()])
+      ));
       const emptyLevels = new Map<string, string[]>();
       for (const level of masterLevels) {
-        if (occupied.has(`${level.masterBarcode}:${level.rackNumber.toUpperCase()}`)) continue;
+      if (occupied.has(JSON.stringify([
+      level.masterBarcode,
+      level.rackNumber.toUpperCase()
+      ]))) continue;
         const group = emptyLevels.get(level.masterBarcode) ?? [];
         group.push(level.rackNumber);
         emptyLevels.set(level.masterBarcode, group);
@@ -144,7 +149,10 @@ export class LocationAuditMobileService {
     await this.prisma.$transaction(async (tx) => {
       const audit = await this.lockAudit(tx, id);
       const bins = await tx.locationAuditBin.findMany({
-        where: { auditId: id, operatorId, masterBarcode: { equals: input.masterBarcode, mode: 'insensitive' }, uploadedAt: null },
+        where: { auditId: id, operatorId, masterBarcode: {
+        equals: input.masterBarcode.replace(/[\\%_]/g, '\\$&'),
+        mode: 'insensitive'
+        }, uploadedAt: null },
       });
       if (!bins.length) throw new ForbiddenException('This rack is not assigned to you or was already submitted.');
       for (const bin of bins) assertAuditDownloadOwner(bin.downloadOwnerId, ownerId);
@@ -170,7 +178,10 @@ export class LocationAuditMobileService {
     const data = await this.prisma.$transaction(async (tx) => {
       const audit = await this.lockAudit(tx, id);
       const bins = await tx.locationAuditBin.findMany({
-        where: { auditId: id, operatorId, masterBarcode: { equals: input.masterBarcode, mode: 'insensitive' } },
+        where: { auditId: id, operatorId, masterBarcode: {
+        equals: input.masterBarcode.replace(/[\\%_]/g, '\\$&'),
+        mode: 'insensitive'
+        }, },
         orderBy: { id: 'asc' },
         include: { expectedOrders: { orderBy: { rowNumber: 'asc' } } },
       });
