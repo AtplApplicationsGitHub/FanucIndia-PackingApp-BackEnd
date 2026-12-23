@@ -36,7 +36,9 @@ export type IbdPrintLog = {
 };
 
 type FilePrintStatus = 'NOT_PRINTED' | 'PENDING' | 'SENT' | 'UNKNOWN';
+const SENT_FILE_LOG = [{ mode: 'ALL', status: 'SENT' }];
 
+const SENT_ROW_LOG = [{ status: 'SENT' }];
 function logs(value: Prisma.JsonValue): IbdPrintLog[] {
   return Array.isArray(value) ? (value as unknown as IbdPrintLog[]) : [];
 }
@@ -174,7 +176,14 @@ export class IbdPrintService {
     });
   }
 
-  async list({ page, limit, search, uploadedDate, includeInvoiceStatus }: IbdPrintUploadQueryDto) {
+  async list({
+    page,
+    limit,
+    search,
+    uploadedDate,
+    includeInvoiceStatus,
+    printFilter,
+  }: IbdPrintUploadQueryDto) {
     const term = searchTerm(search);
     const where: Prisma.IbdPrintUploadWhereInput = {};
     if (uploadedDate) {
@@ -191,12 +200,41 @@ export class IbdPrintService {
       where.OR = [
         { fileName: { contains: term, mode: 'insensitive' } },
         { uploadedByName: { contains: term, mode: 'insensitive' } },
-        { rows: { some: { fjInvoice: { contains: term, mode: 'insensitive' } } } },
+        {
+          rows: {
+            some: { fjInvoice: { contains: term, mode: 'insensitive' } },
+          },
+        },
       ];
       const id = Number(search?.trim());
       if (Number.isInteger(id) && id > 0 && id <= 2147483647) {
         where.OR.push({ id });
       }
+    }
+    if (printFilter === 'PRINTED' || printFilter === 'NOT_PRINTED') {
+      const printedWhere: Prisma.IbdPrintUploadWhereInput = {
+        OR: [
+          {
+            printLogs: {
+              array_contains: SENT_FILE_LOG,
+            },
+          },
+          {
+            rows: {
+              some: {},
+              every: {
+                printLogs: {
+                  array_contains: SENT_ROW_LOG,
+                },
+              },
+            },
+          },
+        ],
+      };
+
+      where.AND = [
+        printFilter === 'PRINTED' ? printedWhere : { NOT: printedWhere },
+      ];
     }
 
     return this.prisma.$transaction(
@@ -212,7 +250,10 @@ export class IbdPrintService {
         ]);
         const invoices = await tx.ibdPrintRow.groupBy({
           by: ['uploadId', 'fjInvoice'],
-          where: { uploadId: { in: uploads.map(({ id }) => id) }, fjInvoice: { not: null } },
+          where: {
+            uploadId: { in: uploads.map(({ id }) => id) },
+            fjInvoice: { not: null },
+          },
           orderBy: { fjInvoice: 'asc' },
         });
         const invoicesByUpload = new Map<number, Set<string>>();
@@ -225,23 +266,69 @@ export class IbdPrintService {
         }
         // Optional mobile-only summary. Use row delivery logs, including full-upload
         // jobs, rather than the file-level print flag which ignores selected prints.
-        const summariesByUpload = new Map<number, Map<string, { invoiceNumber: string; rowCount: number; printedCount: number; invoiceValues: string[] }>>();
+        const summariesByUpload = new Map<
+          number,
+          Map<
+            string,
+            {
+              invoiceNumber: string;
+              rowCount: number;
+              printedCount: number;
+              invoiceValues: string[];
+            }
+          >
+        >();
         if (includeInvoiceStatus === 'true' && uploads.length) {
-          const fileSent = new Set(uploads.filter((upload) =>
-            logs(upload.printLogs).some((entry) => entry.mode === 'ALL' && entry.status === 'SENT' && entry.printedAt),
-          ).map((upload) => upload.id));
+          const fileSent = new Set(
+            uploads
+              .filter((upload) =>
+                logs(upload.printLogs).some(
+                  (entry) =>
+                    entry.mode === 'ALL' &&
+                    entry.status === 'SENT' &&
+                    entry.printedAt,
+                ),
+              )
+              .map((upload) => upload.id),
+          );
           const rows = await tx.ibdPrintRow.findMany({
-            where: { uploadId: { in: uploads.map(({ id }) => id) }, fjInvoice: { not: null } },
+            where: {
+              uploadId: { in: uploads.map(({ id }) => id) },
+              fjInvoice: { not: null },
+            },
             select: { uploadId: true, fjInvoice: true, printLogs: true },
           });
           for (const row of rows) {
             const invoiceNumber = row.fjInvoice?.trim();
             if (!invoiceNumber) continue;
-            const group = summariesByUpload.get(row.uploadId) ?? new Map<string, { invoiceNumber: string; rowCount: number; printedCount: number; invoiceValues: string[] }>();
-            const summary = group.get(invoiceNumber) ?? { invoiceNumber, rowCount: 0, printedCount: 0, invoiceValues: [] };
-            if (row.fjInvoice !== null && !summary.invoiceValues.includes(row.fjInvoice)) summary.invoiceValues.push(row.fjInvoice);
+            const group =
+              summariesByUpload.get(row.uploadId) ??
+              new Map<
+                string,
+                {
+                  invoiceNumber: string;
+                  rowCount: number;
+                  printedCount: number;
+                  invoiceValues: string[];
+                }
+              >();
+            const summary = group.get(invoiceNumber) ?? {
+              invoiceNumber,
+              rowCount: 0,
+              printedCount: 0,
+              invoiceValues: [],
+            };
+            if (
+              row.fjInvoice !== null &&
+              !summary.invoiceValues.includes(row.fjInvoice)
+            )
+              summary.invoiceValues.push(row.fjInvoice);
             summary.rowCount++;
-            if (fileSent.has(row.uploadId) || latestPrint(row.printLogs).printedAt) summary.printedCount++;
+            if (
+              fileSent.has(row.uploadId) ||
+              latestPrint(row.printLogs).printedAt
+            )
+              summary.printedCount++;
             group.set(invoiceNumber, summary);
             summariesByUpload.set(row.uploadId, group);
           }
@@ -250,9 +337,13 @@ export class IbdPrintService {
           data: uploads.map((upload) => ({
             ...uploadSummary(upload),
             invoiceNumbers: [...(invoicesByUpload.get(upload.id) ?? [])],
-            ...(includeInvoiceStatus === 'true' ? {
-              invoiceSummaries: [...(summariesByUpload.get(upload.id)?.values() ?? [])],
-            } : {}),
+            ...(includeInvoiceStatus === 'true'
+              ? {
+                  invoiceSummaries: [
+                    ...(summariesByUpload.get(upload.id)?.values() ?? []),
+                  ],
+                }
+              : {}),
           })),
           pagination: pagination(page, limit, total),
         };
@@ -261,14 +352,42 @@ export class IbdPrintService {
     );
   }
 
-  async detail(uploadId: number, { page, limit, search, invoiceNumber }: IbdPrintQueryDto) {
+  async detail(
+    uploadId: number,
+    { page, limit, search, invoiceNumber, printFilter }: IbdPrintQueryDto,
+  ) {
     const term = searchTerm(search);
     const where: Prisma.IbdPrintRowWhereInput = { uploadId };
-    if (invoiceNumber !== undefined) where.fjInvoice = { equals: invoiceNumber };
+    if (invoiceNumber !== undefined)
+      where.fjInvoice = { equals: invoiceNumber };
     if (term) {
       where.OR = IBD_PRINT_FIELDS.map((field) => ({
         [field]: { contains: term, mode: 'insensitive' },
       }));
+    }
+    if (printFilter === 'PRINTED' || printFilter === 'NOT_PRINTED') {
+      const printedWhere: Prisma.IbdPrintRowWhereInput = {
+        OR: [
+          {
+            printLogs: {
+              array_contains: SENT_ROW_LOG,
+            },
+          },
+          {
+            upload: {
+              is: {
+                printLogs: {
+                  array_contains: SENT_FILE_LOG,
+                },
+              },
+            },
+          },
+        ],
+      };
+
+      where.AND = [
+        printFilter === 'PRINTED' ? printedWhere : { NOT: printedWhere },
+      ];
     }
 
     const [upload, data, total] = await this.prisma.$transaction(

@@ -44,10 +44,19 @@ export class IbdPrintQueryDto {
   @IsString()
   search?: string;
 
-  @ApiPropertyOptional({ description: 'Exact Invoice No. in the upload (mobile details).' })
+  @ApiPropertyOptional({
+    description: 'Exact Invoice No. in the upload (mobile details).',
+  })
   @IsOptional()
   @IsString()
   invoiceNumber?: string;
+  @ApiPropertyOptional({
+    enum: ['ALL', 'PRINTED', 'NOT_PRINTED'],
+    default: 'ALL',
+  })
+  @IsOptional()
+  @IsIn(['ALL', 'PRINTED', 'NOT_PRINTED'])
+  printFilter?: 'ALL' | 'PRINTED' | 'NOT_PRINTED';
 }
 export class IbdPrintUploadQueryDto extends IbdPrintQueryDto {
   @ApiPropertyOptional({
@@ -61,7 +70,10 @@ export class IbdPrintUploadQueryDto extends IbdPrintQueryDto {
   @IsDateString({ strict: true })
   uploadedDate?: string;
 
-  @ApiPropertyOptional({ enum: ['true'], description: 'Include per-invoice printed and total row counts.' })
+  @ApiPropertyOptional({
+    enum: ['true'],
+    description: 'Include per-invoice printed and total row counts.',
+  })
   @IsOptional()
   @IsIn(['true'])
   includeInvoiceStatus?: string;
