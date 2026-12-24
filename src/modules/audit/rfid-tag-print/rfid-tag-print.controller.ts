@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post,
+  BadRequestException, Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Post,
   Query, Req, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -105,6 +105,13 @@ export class RfidTagPrintController {
   async print(@Body() dto: RfidTagPrintDto, @Req() req: AuthRequest) {
     const printer = await this.labels.printer(dto.printerId);
     return this.labels.print(dto.rowIds, printer, req.user.name);
+  }
+
+  @Delete()
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Remove one or more RFID print records from the active list' })
+  remove(@Body() dto: RfidTagSelectionDto, @Req() req: AuthRequest) {
+    return this.tags.remove(dto.rowIds, req.user.name);
   }
 
   @Get(':id/logs')

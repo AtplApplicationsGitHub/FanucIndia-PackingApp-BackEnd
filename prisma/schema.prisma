@@ -1159,10 +1159,10 @@ enum RfidTagPrintStatus {
   CONFIRMED
 }
 
-// One permanent RFID identity per distinct original Tag Number.
+// One permanent RFID identity per newly created print entry; legacy shared IDs are retained.
 model RfidTagIdentity {
-  tagNumber String            @id
-  tagId     String            @unique @db.VarChar(24)
+  tagNumber String
+  tagId     String            @id @db.VarChar(24)
   printRows RfidTagPrintRow[]
 
   @@unique([tagNumber, tagId])
@@ -1180,8 +1180,11 @@ model RfidTagPrintRow {
   printedBy   String?
   printedAt   DateTime?         @db.Timestamptz(3)
   logs        RfidTagPrintLog[]
+  deletedAt   DateTime?         @db.Timestamptz(3)
+  deletedBy   String?
 
   @@index([createdAt, id])
+  @@index([deletedAt, createdAt, id])
   @@index([tagNumber, tagId])
 }
 

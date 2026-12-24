@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { createConnection, isIP } from 'node:net';
 import { posix } from 'node:path';
@@ -60,26 +61,37 @@ export class RfidTagLabelService {
     printer: { id: number; host: string },
     printedBy: string,
   ) {
-    const rows = await this.rows(rowIds);
     const jobId = randomUUID();
     const quantity = 1;
+    const attemptedAt = new Date();
+    const ids = [...new Set(rowIds)].sort((a, b) => a - b);
+    if (!ids.length) throw new BadRequestException('Select at least one RFID tag to print.');
+    const rows = await this.prisma.$transaction(async (tx) => {
+      // Serialize print-job creation with deletion of the same rows.
+      await tx.$queryRaw`
+        SELECT id FROM "RfidTagPrintRow"
+        WHERE id IN (${Prisma.join(ids)}) AND "deletedAt" IS NULL
+        ORDER BY id FOR UPDATE
+      `;
+      const selected = await this.rows(rowIds, tx);
+      await tx.rfidTagPrintLog.createMany({
+        data: selected.map(({ id: rowId }) => ({
+          jobId,
+          rowId,
+          printerId: printer.id,
+          printedBy,
+          quantity,
+          attemptedAt,
+        })),
+      });
+      return selected;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 60000 });
     const response = {
       jobId,
       printerId: printer.id,
       quantity,
       totalLabels: rows.length,
     };
-    const attemptedAt = new Date();
-    await this.prisma.rfidTagPrintLog.createMany({
-      data: rows.map(({ id: rowId }) => ({
-        jobId,
-        rowId,
-        printerId: printer.id,
-        printedBy,
-        quantity,
-        attemptedAt,
-      })),
-    });
 
     let status: 'SENT' | 'FAILED' | 'UNKNOWN' = 'SENT';
     let error: string | null = null;
@@ -125,12 +137,15 @@ export class RfidTagLabelService {
     };
   }
 
-  private async rows(rowIds: number[]) {
+  private async rows(
+    rowIds: number[],
+    db: Pick<Prisma.TransactionClient, 'rfidTagPrintRow'> = this.prisma,
+  ) {
     const ids = [...new Set(rowIds)];
     if (!ids.length)
       throw new BadRequestException('Select at least one RFID tag to print.');
-    const rows = await this.prisma.rfidTagPrintRow.findMany({
-      where: { id: { in: ids } },
+    const rows = await db.rfidTagPrintRow.findMany({
+      where: { id: { in: ids }, deletedAt: null },
       select: { id: true, displayText: true, tagNumber: true, tagId: true },
     });
     const byId = new Map(rows.map((row) => [row.id, row]));

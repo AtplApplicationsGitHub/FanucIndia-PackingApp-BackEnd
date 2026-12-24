@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../../prisma.service';
@@ -28,7 +28,7 @@ export class RfidTagPrintService {
       throw new BadRequestException('From date must be on or before To date.');
     }
     const contains = search?.trim().replace(/[\\%_]/g, '\\$&');
-    const where: Prisma.RfidTagPrintRowWhereInput = {};
+    const where: Prisma.RfidTagPrintRowWhereInput = { deletedAt: null };
     if (contains) {
       const match = { contains, mode: 'insensitive' as const };
       where.OR = [{ displayText: match }, { tagNumber: match }, { tagId: { contains } }];
@@ -54,12 +54,12 @@ export class RfidTagPrintService {
     const length = await getRfidTagLength(this.prisma);
     const fields = this.tagFields(dto.tagNumber, length);
     return this.prisma.$transaction(async (tx) => {
-      const identities = await this.resolveTagIds(tx, [fields.tagNumber]);
+      const [tagId] = await this.allocateTagIds(tx, [fields.tagNumber]);
       return tx.rfidTagPrintRow.create({
         data: {
           displayText: dto.displayText?.trim().replaceAll('\0', '') || null,
           ...fields,
-          tagId: identities.get(fields.tagNumber)!,
+          tagId,
           createdBy,
         },
         select: { ...tableFields, createdBy: true, createdAt: true },
@@ -107,9 +107,9 @@ export class RfidTagPrintService {
       createdBy,
     }));
     const inserted = await this.prisma.$transaction(async (tx) => {
-      const identities = await this.resolveTagIds(tx, data.map(({ tagNumber }) => tagNumber));
+      const tagIds = await this.allocateTagIds(tx, data.map(({ tagNumber }) => tagNumber));
       return tx.rfidTagPrintRow.createManyAndReturn({
-        data: data.map((row) => ({ ...row, tagId: identities.get(row.tagNumber)! })),
+        data: data.map((row, index) => ({ ...row, tagId: tagIds[index] })),
         select: { id: true },
       });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 60000 });
@@ -135,37 +135,68 @@ export class RfidTagPrintService {
     return { data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
   }
 
-  // A single persistent identity per exact, trimmed Tag Number. Duplicate print
-  // rows are allowed. Unique constraints arbitrate concurrent imports/creates.
-  private async resolveTagIds(tx: Prisma.TransactionClient, tagNumbers: string[]) {
-    const unique = [...new Set(tagNumbers)].sort();
-    const identities = new Map<string, string>();
-    for (let offset = 0; offset < unique.length; offset += ID_BATCH_SIZE) {
-      const batch = unique.slice(offset, offset + ID_BATCH_SIZE);
-      const read = async () => {
-        const existing = await tx.rfidTagIdentity.findMany({
-          where: { tagNumber: { in: batch } },
-          select: { tagNumber: true, tagId: true },
+  async remove(rowIds: number[], deletedBy: string) {
+    const ids = [...new Set(rowIds)].sort((a, b) => a - b);
+    if (!ids.length) throw new BadRequestException('Select at least one RFID tag to delete.');
+
+    return this.prisma.$transaction(async (tx) => {
+      // Lock active rows in a stable order, also used when starting a print job.
+      const rows = await tx.$queryRaw<{ id: number }[]>`
+        SELECT id FROM "RfidTagPrintRow"
+        WHERE id IN (${Prisma.join(ids)}) AND "deletedAt" IS NULL
+        ORDER BY id FOR UPDATE
+      `;
+      if (rows.length !== ids.length) {
+        throw new NotFoundException('One or more RFID tag records were not found or were already deleted.');
+      }
+      const pending = await tx.rfidTagPrintLog.findFirst({
+        where: { rowId: { in: ids }, status: 'PENDING' },
+        select: { id: true },
+      });
+      if (pending) {
+        throw new ConflictException('A selected RFID tag has a pending print job. Verify the print status before deleting.');
+      }
+      const { count } = await tx.rfidTagPrintRow.updateMany({
+        where: { id: { in: ids }, deletedAt: null },
+        data: { deletedAt: new Date(), deletedBy },
+      });
+      return { deletedCount: count };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 60000 });
+  }
+
+  // Allocate one distinct identity per input row, including repeated Tag Numbers.
+  // A primary key on tagId prevents collisions even during concurrent imports.
+  private async allocateTagIds(tx: Prisma.TransactionClient, tagNumbers: string[]): Promise<string[]> {
+    const tagIds: string[] = [];
+    for (let offset = 0; offset < tagNumbers.length; offset += ID_BATCH_SIZE) {
+      let pending = tagNumbers.slice(offset, offset + ID_BATCH_SIZE).map((tagNumber, index) => ({
+        tagNumber, index: offset + index,
+      }));
+      for (let attempt = 0; pending.length && attempt < ID_GENERATION_ATTEMPTS; attempt++) {
+        const used = new Set<string>();
+        const candidates = pending.map((row) => {
+          let tagId = newTagId();
+          while (used.has(tagId)) tagId = newTagId();
+          used.add(tagId);
+          return { ...row, tagId };
         });
-        for (const { tagNumber, tagId } of existing) identities.set(tagNumber, tagId);
-      };
-      await read();
-      for (let attempt = 0; attempt < ID_GENERATION_ATTEMPTS; attempt++) {
-        const missing = batch.filter((tagNumber) => !identities.has(tagNumber));
-        if (!missing.length) break;
-        await tx.rfidTagIdentity.createMany({
-          data: missing.map((tagNumber) => ({ tagNumber, tagId: newTagId() })),
+        const inserted = await tx.rfidTagIdentity.createManyAndReturn({
+          data: candidates.map(({ tagNumber, tagId }) => ({ tagNumber, tagId })),
+          select: { tagId: true },
           skipDuplicates: true,
         });
-        // A concurrent request might have created the same Tag Number; a rare
-        // generated-ID collision leaves it missing and is retried.
-        await read();
+        const insertedIds = new Set(inserted.map(({ tagId }) => tagId));
+        pending = [];
+        for (const { index, tagNumber, tagId } of candidates) {
+          if (insertedIds.has(tagId)) tagIds[index] = tagId;
+          else pending.push({ index, tagNumber });
+        }
       }
-      if (batch.some((tagNumber) => !identities.has(tagNumber))) {
+      if (pending.length) {
         throw new ServiceUnavailableException('Could not assign a unique RFID Tag ID. Please retry.');
       }
     }
-    return identities;
+    return tagIds;
   }
 
   private tagFields(value: string, length: number, rowNumber?: number) {

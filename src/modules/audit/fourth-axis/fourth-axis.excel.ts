@@ -26,7 +26,7 @@ export async function readFourthAxisWorkbook(file?: Express.Multer.File, tagColu
   const fileName = decodeUploadFileName(file.originalname);
   if (selectedColumn === null) return { fileName, columns, selectedColumn, rows: [] };
   if (!columns.some(({ index }) => index === selectedColumn)) {
-    throw new BadRequestException('Choose a Tag Number column from the workbook headers.');
+    throw new BadRequestException('Choose a Tag Number / Tag ID column from the workbook headers.');
   }
 
   const rows: { rowNumber: number; tagNumber: string }[] = [];

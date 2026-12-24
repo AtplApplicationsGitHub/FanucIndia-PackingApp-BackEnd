@@ -35,7 +35,7 @@ export class FourthAxisService {
 
   async release(file: Express.Multer.File | undefined, dto: ReleaseFourthAxisDto, userId: number, userName: string) {
     const upload = await readFourthAxisWorkbook(file, dto.tagColumn);
-    if (upload.selectedColumn === null) throw new BadRequestException('Choose the Tag Number column.');
+    if (upload.selectedColumn === null) throw new BadRequestException('Choose the Tag Number / Tag ID column.');
 
     const data = await this.prisma.$transaction(async (tx) => {
       const { valid } = await this.operators.checkOperatorIds([dto.operatorId], AUDIT_TYPE.FREE_STOCK, tx);
@@ -76,25 +76,39 @@ export class FourthAxisService {
     db: Pick<Prisma.TransactionClient, 'materialBarcode' | 'rfidTagIdentity'>,
     rows: { rowNumber: number; tagNumber: string }[],
   ) {
-    const tags = [...new Set(rows.map(({ tagNumber }) => tagNumber))];
-    const tagIds = new Map<string, string>();
+    // A Tag Number can now identify several physical labels. A unique Tag ID
+    // disambiguates them without changing the stored audit line/mobile contract.
+    const inputs = [...new Set(rows.map(({ tagNumber }) => tagNumber))];
+    const byNumber = new Map<string, { tagNumber: string; tagId: string }[]>();
+    const byId = new Map<string, { tagNumber: string; tagId: string }>();
+    for (let i = 0; i < inputs.length; i += BATCH_SIZE) {
+      const batch = inputs.slice(i, i + BATCH_SIZE);
+      const identities = await db.rfidTagIdentity.findMany({
+        where: {
+          OR: [{ tagNumber: { in: batch } }, { tagId: { in: batch } }],
+          printRows: { some: { deletedAt: null } },
+        },
+        select: { tagNumber: true, tagId: true },
+      });
+      for (const identity of identities) {
+        if (byId.has(identity.tagId)) continue;
+        byId.set(identity.tagId, identity);
+        const matches = byNumber.get(identity.tagNumber) ?? [];
+        matches.push(identity);
+        byNumber.set(identity.tagNumber, matches);
+      }
+    }
+
+    // Master classification always uses the original Tag Number, never the EPC.
+    const tags = [...new Set([...inputs, ...Array.from(byId.values(), (identity) => identity.tagNumber)])];
     const erp = new Map<string, string | null>();
     const mapping = new Map<string, Set<string | null>>();
     for (let i = 0; i < tags.length; i += BATCH_SIZE) {
       const batch = tags.slice(i, i + BATCH_SIZE);
-      const [masters, identities] = await Promise.all([
-        db.materialBarcode.findMany({
-          where: { OR: [{ erpCode: { in: batch } }, { mappingBarcode: { in: batch } }] },
-          select: { erpCode: true, mappingBarcode: true, classification: true },
-        }),
-        db.rfidTagIdentity.findMany({
-          where: { tagNumber: { in: batch } },
-          select: { tagNumber: true, tagId: true },
-        }),
-      ]);
-      for (const identity of identities) {
-        tagIds.set(identity.tagNumber, identity.tagId);
-      }
+      const masters = await db.materialBarcode.findMany({
+        where: { OR: [{ erpCode: { in: batch } }, { mappingBarcode: { in: batch } }] },
+        select: { erpCode: true, mappingBarcode: true, classification: true },
+      });
       for (const master of masters) {
         const classification = master.classification?.trim() || null;
         erp.set(master.erpCode, classification);
@@ -107,25 +121,33 @@ export class FourthAxisService {
     }
     const errors: { rowNo: number; errors: string[] }[] = [];
     const result = rows.map((row) => {
-      const matches = mapping.get(row.tagNumber);
-      const tagId = tagIds.get(row.tagNumber);
+      const input = row.tagNumber;
+      const exact = byId.get(input);
+      const candidates = byNumber.get(input) ?? [];
       const rowErrors: string[] = [];
+      // Do not guess which physical label a duplicated Tag Number refers to.
+      const ambiguousCode = exact && candidates.some((identity) => identity.tagId !== exact.tagId);
+      const identity = ambiguousCode ? undefined : exact ?? (candidates.length === 1 ? candidates[0] : undefined);
+      const tagNumber = identity?.tagNumber ?? input;
+      const tagId = identity?.tagId;
+      const matches = mapping.get(tagNumber);
       let classification: string | null = null;
-      if (erp.has(row.tagNumber)) {
-        classification = erp.get(row.tagNumber) ?? null;
+      if (erp.has(tagNumber)) {
+        classification = erp.get(tagNumber) ?? null;
       } else if (matches?.size === 1) {
         classification = [...matches][0];
       } else {
         rowErrors.push(matches?.size
-          ? `Tag Number "${row.tagNumber}" matches Mapping Barcodes with different classifications.`
-          : `Invalid Tag Number "${row.tagNumber}". No ERP Code or Mapping Barcode match was found.`);
+          ? `Tag Number "${tagNumber}" matches Mapping Barcodes with different classifications.`
+          : `Invalid Tag Number "${tagNumber}". No ERP Code or Mapping Barcode match was found.`);
       }
-      if (!tagId || tagId.length !== FOURTH_AXIS_TAG_ID_LENGTH || !/^[0-9]{24}$/.test(tagId)) {
-        rowErrors.push(`Tag Number "${row.tagNumber}" has no valid RFID Tag ID. Create its RFID Tag Printing record first.`);
+      if (ambiguousCode || (!exact && candidates.length > 1)) {
+        rowErrors.push(`"${input}" matches multiple RFID Tag IDs. Enter the unique 24-digit Tag ID as text in Excel.`);
+      } else if (!tagId || tagId.length !== FOURTH_AXIS_TAG_ID_LENGTH || !/^[0-9]{24}$/.test(tagId)) {
+        rowErrors.push(`Tag Number "${input}" has no valid active RFID Tag ID. Create its RFID Tag Printing record first.`);
       }
       if (rowErrors.length) errors.push({ rowNo: row.rowNumber, errors: rowErrors });
-      // An unmapped row is never persisted: the validation below rejects the workbook.
-      return { ...row, classification, tagId: tagId ?? null };
+      return { ...row, tagNumber, classification, tagId: tagId ?? null };
     });
     if (errors.length) {
       throw new BadRequestException({
