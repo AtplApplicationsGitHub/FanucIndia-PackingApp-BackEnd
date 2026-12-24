@@ -87,7 +87,6 @@ export class CreateSalesCrudDto {
     description: 'Special Remarks (optional)',
   })
   @IsString({ message: 'Special Remarks must be a string.' })
-  @MaxLength(15, { message: 'Special Remarks must not exceed 15 characters.' })
   @IsOptional()
   specialRemarks?: string;
 
@@ -96,7 +95,6 @@ export class CreateSalesCrudDto {
     description: 'Additional Remarks (optional)',
   })
   @IsString({ message: 'Additional Remarks must be a string.' })
-  @MaxLength(15, { message: 'Additional Remarks must not exceed 15 characters.' })
   @IsOptional()
   additionalRemarks?: string;
 

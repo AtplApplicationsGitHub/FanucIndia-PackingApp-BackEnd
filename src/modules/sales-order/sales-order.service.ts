@@ -245,7 +245,7 @@ export class SalesOrderService {
       }
     });
 
-    for (const header of ['Special Remarks', 'Additional Remarks', 'Label Remarks']) {
+    for (const header of ['Label Remarks']) {
       const column = worksheet.columns.find((c) => c.header === header);
       if (!column) continue;
       const totalRows = orders.length + BLANK_ROWS_COUNT + 1;
@@ -462,20 +462,14 @@ export class SalesOrderService {
       plantCode = extractText(plantCode);
 
       const rowErrors: string[] = [];
-      // Validate the exact extracted text before any row is queued for upsert.
+      // Validate the exact extracted label remarks before any row is queued for upsert.
       const remarks = {
         specialRemarks: extractText(specialRemarks),
         additionalRemarks: extractText(additionalRemarks),
         labelRemarks: extractText(labelRemarks),
       };
-      for (const [label, value] of [
-        ['Special Remarks', remarks.specialRemarks],
-        ['Additional Remarks', remarks.additionalRemarks],
-        ['Label Remarks', remarks.labelRemarks],
-      ]) {
-        if (value.length > 15) {
-          rowErrors.push(`${label} must not exceed 15 characters.`);
-        }
+      if (remarks.labelRemarks.length > 15) {
+        rowErrors.push('Label Remarks must not exceed 15 characters.');
       }
 
       let productNameRaw = extractText(product).trim();
