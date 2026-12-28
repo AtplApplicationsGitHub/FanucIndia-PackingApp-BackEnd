@@ -8,7 +8,7 @@ import { FourthAxisService } from './fourth-axis.service';
 
 const uploadFields = {
   file: { type: 'string', format: 'binary' },
-  tagColumn: { type: 'integer', description: 'One-based index returned by the preview.' },
+  tagColumn: { type: 'integer', description: 'One-based Cat.No column index returned by the preview.' },
 };
 
 @ApiTags('4th Axis Audit')
@@ -23,7 +23,7 @@ export class FourthAxisController {
   @UseInterceptors(FileInterceptor('file', { limits: { files: 1 } }))
   @ApiConsumes('multipart/form-data')
   @ApiBody({ schema: { type: 'object', required: ['file'], properties: uploadFields } })
-  @ApiOperation({ summary: 'Read workbook headers or preview the selected Tag Number column' })
+  @ApiOperation({ summary: 'Read workbook headers or preview expected RFID tag counts by Cat.No' })
   preview(@UploadedFile() file: Express.Multer.File | undefined, @Body() dto: FourthAxisPreviewDto) {
     return this.service.preview(file, dto.tagColumn);
   }
@@ -35,7 +35,7 @@ export class FourthAxisController {
     type: 'object', required: ['file', 'auditName', 'operatorId'],
     properties: { ...uploadFields, auditName: { type: 'string' }, operatorId: { type: 'integer' } },
   } })
-  @ApiOperation({ summary: 'Release the workbook tags to one eligible 4th Axis operator' })
+  @ApiOperation({ summary: 'Release all active RFID tags for the selected catalogs to one eligible 4th Axis operator' })
   release(@UploadedFile() file: Express.Multer.File | undefined, @Body() dto: ReleaseFourthAxisDto, @Req() req: AuthRequest) {
     return this.service.release(file, dto, Number(req.user.userId), req.user.name);
   }

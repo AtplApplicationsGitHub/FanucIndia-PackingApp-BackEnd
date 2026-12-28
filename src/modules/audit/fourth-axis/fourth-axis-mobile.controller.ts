@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiTags } from '@nestjs/swagger';
-import { IsArray, IsISO8601, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { IsArray, IsISO8601, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { Roles } from '../../auth/roles.decorator';
 import { AuthRequest } from '../../auth/types/auth-request.type';
 import { readAuditDownloadOwner } from '../shared/audit-download-owner';
@@ -11,6 +12,19 @@ import { FourthAxisMobileService } from './fourth-axis-mobile.service';
 class FourthAxisStartDto {
   @IsISO8601({ strict: true })
   startedAt!: string;
+}
+
+class FourthAxisCatalogReadsDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  tagNumber!: string;
+
+  @IsArray()
+  @IsString({ each: true })
+  @MaxLength(255, { each: true })
+  @Matches(/^[^\x00-\x1F\x7F]*\S[^\x00-\x1F\x7F]*$/, { each: true })
+  codes!: string[];
 }
 
 class FourthAxisSubmitDto {
@@ -26,6 +40,12 @@ class FourthAxisSubmitDto {
   @MaxLength(255, { each: true })
   @Matches(/^[^\x00-\x1F\x7F]*\S[^\x00-\x1F\x7F]*$/, { each: true })
   codes!: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => FourthAxisCatalogReadsDto)
+  catalogReads?: FourthAxisCatalogReadsDto[];
 }
 
 @ApiTags('4th Axis Audit - Handheld')
@@ -56,6 +76,6 @@ export class FourthAxisMobileController {
   @Post(':id/submit')
   @HttpCode(200)
   submit(@Param('id', ParseIntPipe) id: number, @Body() dto: FourthAxisSubmitDto, @Req() req: AuthRequest) {
-    return this.service.submit(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']), dto.submissionId, dto.codes, dto.startedAt);
+    return this.service.submit(id, Number(req.user.userId), readAuditDownloadOwner(req.headers['x-audit-device-id']), dto.submissionId, dto.codes, dto.startedAt, dto.catalogReads);
   }
 }

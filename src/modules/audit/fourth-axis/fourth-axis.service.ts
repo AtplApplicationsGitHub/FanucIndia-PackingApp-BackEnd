@@ -26,16 +26,25 @@ export class FourthAxisService {
 
   async preview(file?: Express.Multer.File, tagColumn?: number) {
     const upload = await readFourthAxisWorkbook(file, tagColumn);
-    if (upload.selectedColumn === null) return { data: upload };
-
-    // Apply the same validation again before release in case the master changes.
-    await this.classify(this.prisma, upload.rows);
-    return { data: upload };
+    if (upload.selectedColumn === null) {
+      return { data: { ...upload, catalogCount: 0, expectedTagCount: 0 } };
+    }
+    const classified = await this.classify(this.prisma, upload.rows);
+    const counts = new Map<string, number>();
+    for (const row of classified) {
+      counts.set(row.tagNumber, (counts.get(row.tagNumber) ?? 0) + 1);
+    }
+    const rows = Array.from(counts, ([tagNumber, expectedTagCount], index) => ({
+      rowNumber: index + 1, tagNumber, expectedTagCount,
+    }));
+    return {
+      data: { ...upload, rows, catalogCount: rows.length, expectedTagCount: classified.length },
+    };
   }
 
   async release(file: Express.Multer.File | undefined, dto: ReleaseFourthAxisDto, userId: number, userName: string) {
     const upload = await readFourthAxisWorkbook(file, dto.tagColumn);
-    if (upload.selectedColumn === null) throw new BadRequestException('Choose the Tag Number / Tag ID column.');
+    if (upload.selectedColumn === null) throw new BadRequestException('Choose the Cat.No column.');
 
     const data = await this.prisma.$transaction(async (tx) => {
       const { valid } = await this.operators.checkOperatorIds([dto.operatorId], AUDIT_TYPE.FREE_STOCK, tx);
@@ -76,39 +85,36 @@ export class FourthAxisService {
     db: Pick<Prisma.TransactionClient, 'materialBarcode' | 'rfidTagIdentity'>,
     rows: { rowNumber: number; tagNumber: string }[],
   ) {
-    // A Tag Number can now identify several physical labels. A unique Tag ID
-    // disambiguates them without changing the stored audit line/mobile contract.
-    const inputs = [...new Set(rows.map(({ tagNumber }) => tagNumber))];
-    const byNumber = new Map<string, { tagNumber: string; tagId: string }[]>();
-    const byId = new Map<string, { tagNumber: string; tagId: string }>();
-    for (let i = 0; i < inputs.length; i += BATCH_SIZE) {
-      const batch = inputs.slice(i, i + BATCH_SIZE);
-      const identities = await db.rfidTagIdentity.findMany({
-        where: {
-          OR: [{ tagNumber: { in: batch } }, { tagId: { in: batch } }],
-          printRows: { some: { deletedAt: null } },
-        },
-        select: { tagNumber: true, tagId: true },
-      });
-      for (const identity of identities) {
-        if (byId.has(identity.tagId)) continue;
-        byId.set(identity.tagId, identity);
-        const matches = byNumber.get(identity.tagNumber) ?? [];
-        matches.push(identity);
-        byNumber.set(identity.tagNumber, matches);
-      }
+    // Each distinct Cat.No selects all active physical tag identities for that
+    // catalog. The Excel row number is kept for validation messages only.
+    const catalogs = new Map<string, number>();
+    for (const { rowNumber, tagNumber } of rows) {
+      if (!catalogs.has(tagNumber)) catalogs.set(tagNumber, rowNumber);
     }
-
-    // Master classification always uses the original Tag Number, never the EPC.
-    const tags = [...new Set([...inputs, ...Array.from(byId.values(), (identity) => identity.tagNumber)])];
+    const tags = [...catalogs.keys()];
+    const byNumber = new Map<string, Set<string>>();
     const erp = new Map<string, string | null>();
     const mapping = new Map<string, Set<string | null>>();
     for (let i = 0; i < tags.length; i += BATCH_SIZE) {
       const batch = tags.slice(i, i + BATCH_SIZE);
-      const masters = await db.materialBarcode.findMany({
-        where: { OR: [{ erpCode: { in: batch } }, { mappingBarcode: { in: batch } }] },
-        select: { erpCode: true, mappingBarcode: true, classification: true },
-      });
+      const [identities, masters] = await Promise.all([
+        db.rfidTagIdentity.findMany({
+          where: {
+            tagNumber: { in: batch },
+            printRows: { some: { deletedAt: null } },
+          },
+          select: { tagNumber: true, tagId: true },
+        }),
+        db.materialBarcode.findMany({
+          where: { OR: [{ erpCode: { in: batch } }, { mappingBarcode: { in: batch } }] },
+          select: { erpCode: true, mappingBarcode: true, classification: true },
+        }),
+      ]);
+      for (const { tagNumber, tagId } of identities) {
+        const ids = byNumber.get(tagNumber) ?? new Set<string>();
+        ids.add(tagId);
+        byNumber.set(tagNumber, ids);
+      }
       for (const master of masters) {
         const classification = master.classification?.trim() || null;
         erp.set(master.erpCode, classification);
@@ -120,17 +126,11 @@ export class FourthAxisService {
       }
     }
     const errors: { rowNo: number; errors: string[] }[] = [];
-    const result = rows.map((row) => {
-      const input = row.tagNumber;
-      const exact = byId.get(input);
-      const candidates = byNumber.get(input) ?? [];
-      const rowErrors: string[] = [];
-      // Do not guess which physical label a duplicated Tag Number refers to.
-      const ambiguousCode = exact && candidates.some((identity) => identity.tagId !== exact.tagId);
-      const identity = ambiguousCode ? undefined : exact ?? (candidates.length === 1 ? candidates[0] : undefined);
-      const tagNumber = identity?.tagNumber ?? input;
-      const tagId = identity?.tagId;
+    const result: { rowNumber: number; tagNumber: string; tagId: string; classification: string | null }[] = [];
+    for (const [tagNumber, sourceRowNumber] of catalogs) {
       const matches = mapping.get(tagNumber);
+      const tagIds = [...(byNumber.get(tagNumber) ?? [])].sort();
+      const rowErrors: string[] = [];
       let classification: string | null = null;
       if (erp.has(tagNumber)) {
         classification = erp.get(tagNumber) ?? null;
@@ -138,20 +138,26 @@ export class FourthAxisService {
         classification = [...matches][0];
       } else {
         rowErrors.push(matches?.size
-          ? `Tag Number "${tagNumber}" matches Mapping Barcodes with different classifications.`
-          : `Invalid Tag Number "${tagNumber}". No ERP Code or Mapping Barcode match was found.`);
+          ? `Cat.No "${tagNumber}" matches Mapping Barcodes with different classifications.`
+          : `Invalid Cat.No "${tagNumber}". No ERP Code or Mapping Barcode match was found.`);
       }
-      if (ambiguousCode || (!exact && candidates.length > 1)) {
-        rowErrors.push(`"${input}" matches multiple RFID Tag IDs. Enter the unique 24-digit Tag ID as text in Excel.`);
-      } else if (!tagId || tagId.length !== FOURTH_AXIS_TAG_ID_LENGTH || !/^[0-9]{24}$/.test(tagId)) {
-        rowErrors.push(`Tag Number "${input}" has no valid active RFID Tag ID. Create its RFID Tag Printing record first.`);
+      if (!tagIds.length || tagIds.some((tagId) => tagId.length !== FOURTH_AXIS_TAG_ID_LENGTH || !/^[0-9]{24}$/.test(tagId))) {
+        rowErrors.push(`Cat.No "${tagNumber}" has no valid active RFID Tag ID or contains an invalid Tag ID. Check the RFID Tag Printing records.`);
       }
-      if (rowErrors.length) errors.push({ rowNo: row.rowNumber, errors: rowErrors });
-      return { ...row, tagNumber, classification, tagId: tagId ?? null };
-    });
+      if (rowErrors.length) {
+        errors.push({ rowNo: sourceRowNumber, errors: rowErrors });
+        continue;
+      }
+      // Snapshot a separate line per unique EPC, not per Excel row. Generated
+      // line numbers must be unique within the audit (one catalog can expand
+      // to many lines). Existing audits and mobile response fields stay intact.
+      for (const tagId of tagIds) {
+        result.push({ rowNumber: result.length + 1, tagNumber, tagId, classification });
+      }
+    }
     if (errors.length) {
       throw new BadRequestException({
-        message: `${errors.length} Excel row(s) failed Material Barcode Master or RFID Tag ID validation.`,
+        message: `${errors.length} distinct catalog(s) failed Material Barcode Master or RFID Tag ID validation.`,
         errors: errors.slice(0, 50),
       });
     }

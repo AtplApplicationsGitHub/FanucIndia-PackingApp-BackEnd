@@ -96,6 +96,10 @@ export class ReconciliationService {
     return this.fourthAxisAudits.report(id);
   }
 
+  deleteFourthAxisMissingTags(id: number, userName: string) {
+    return this.fourthAxisAudits.deleteMissingTags(id, userName);
+  }
+
   review(
     auditType: string,
     id: number,

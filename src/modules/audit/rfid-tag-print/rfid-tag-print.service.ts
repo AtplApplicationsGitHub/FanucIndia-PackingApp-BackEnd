@@ -1,10 +1,11 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../../prisma.service';
 import { CreateRfidTagDto, RfidTagImportDto, RfidTagPageDto, RfidTagQueryDto } from './rfid-tag-print.dto';
 import { readRfidWorkbook, RFID_DEFAULT_HEADERS, RFID_HEADER_KEYS } from './rfid-tag-print.excel';
 import { getRfidTagLength, paddedRfidValue } from '../shared/rfid-tag-length';
+import { softDeleteLockedRfidRows } from './rfid-tag-print-delete';
 
 const tableFields = {
   id: true, displayText: true, tagNumber: true, tagId: true, printedBy: true, printedAt: true,
@@ -149,18 +150,7 @@ export class RfidTagPrintService {
       if (rows.length !== ids.length) {
         throw new NotFoundException('One or more RFID tag records were not found or were already deleted.');
       }
-      const pending = await tx.rfidTagPrintLog.findFirst({
-        where: { rowId: { in: ids }, status: 'PENDING' },
-        select: { id: true },
-      });
-      if (pending) {
-        throw new ConflictException('A selected RFID tag has a pending print job. Verify the print status before deleting.');
-      }
-      const { count } = await tx.rfidTagPrintRow.updateMany({
-        where: { id: { in: ids }, deletedAt: null },
-        data: { deletedAt: new Date(), deletedBy },
-      });
-      return { deletedCount: count };
+      return softDeleteLockedRfidRows(tx, ids, deletedBy);
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 60000 });
   }
 

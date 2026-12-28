@@ -1,7 +1,9 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   Param,
   ParseIntPipe,
   Patch,
@@ -113,6 +115,16 @@ export class ReconciliationController {
       disposition: `attachment; filename="${fileName}"`,
       length: buffer.length,
     });
+  }
+
+  @Delete('FREE_STOCK/:id/missing-tags')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Soft-delete all active RFID Tag Print rows for missing Tag IDs in this submitted 4th Axis audit' })
+  @ApiParam({ name: 'id', type: Number })
+  @ApiResponse({ status: 200, description: 'Missing RFID tag deletion result' })
+  @ApiResponse({ status: 409, description: 'Audit is not pending reconciliation or a missing RFID tag has a pending print job' })
+  deleteFourthAxisMissingTags(@Param('id', ParseIntPipe) id: number, @Req() req: AuthRequest) {
+    return this.reconciliationService.deleteFourthAxisMissingTags(id, req.user.name);
   }
 
   @Patch(':auditType/:id/variances/bulk')

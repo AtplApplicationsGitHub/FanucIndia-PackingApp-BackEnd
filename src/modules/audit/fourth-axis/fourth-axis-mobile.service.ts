@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma.service';
 import { AUDIT_OPERATOR_OPEN_STATUSES, AUDIT_STATUS } from '../shared/audit.constants';
 import { assertAuditDownloadOwner } from '../shared/audit-download-owner';
-import { classifyFourthAxisReads } from './fourth-axis-scan';
+import { CatalogReads, classifyFourthAxisCatalogReads, classifyFourthAxisReads, normalizeFourthAxisCode } from './fourth-axis-scan';
 
 export function fourthAxisVisibility(operatorId: number, ownerId: string | null): Prisma.FourthAxisAuditWhereInput {
   return {
@@ -67,7 +67,7 @@ export class FourthAxisMobileService {
     return { message: 'Audit start time saved.' };
   }
 
-  async submit(id: number, operatorId: number, ownerId: string | null, submissionId: string, codes: string[], startedAt?: string | null) {
+  async submit(id: number, operatorId: number, ownerId: string | null, submissionId: string, codes: string[], startedAt?: string | null, catalogReads?: CatalogReads[]) {
     const device = this.requireDevice(ownerId);
     const data = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "FourthAxisAudit" WHERE id = ${id} AND "operatorId" = ${operatorId} FOR UPDATE`;
@@ -79,10 +79,22 @@ export class FourthAxisMobileService {
       assertAuditDownloadOwner(audit.downloadOwnerId, device);
       if (audit.downloadOwnerId !== device) throw new ConflictException('Download the audit on this device before syncing.');
 
-      const result = classifyFourthAxisReads(audit.lines, codes, audit.rfidTagLength);
+      const result = (() => {
+        if (catalogReads == null) return classifyFourthAxisReads(audit.lines, codes, audit.rfidTagLength);
+        try {
+          const scoped = classifyFourthAxisCatalogReads(audit.lines, catalogReads, audit.rfidTagLength);
+          const flat = [...new Set(codes.map(normalizeFourthAxisCode))].sort();
+          if (JSON.stringify(flat) !== JSON.stringify(scoped.codes)) throw new Error('Catalog reads do not match the submitted RFID codes.');
+          return scoped;
+        } catch (error) {
+          throw new BadRequestException(error instanceof Error ? error.message : 'Invalid catalog reads.');
+        }
+      })();
       if (audit.submissionId === submissionId && audit.uploadedAt && audit.scanResult) {
-        const prior = audit.scanResult as { codes?: string[] };
-        if (JSON.stringify(prior.codes) !== JSON.stringify(result.codes)) {
+        const prior = audit.scanResult as { codes?: string[]; catalogReads?: CatalogReads[] };
+        const scopeKey = (entries?: CatalogReads[]) => entries?.map(({ tagNumber, codes }) => [tagNumber, codes]);
+        if (JSON.stringify(prior.codes) !== JSON.stringify(result.codes) ||
+            JSON.stringify(scopeKey(prior.catalogReads)) !== JSON.stringify(scopeKey(result.catalogReads))) {
           throw new ConflictException('This submission ID was already used with a different set of scans.');
         }
         return { id, status: audit.status, uploadedAt: audit.uploadedAt };
