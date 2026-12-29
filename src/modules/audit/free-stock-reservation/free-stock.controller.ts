@@ -45,7 +45,10 @@ import {
 } from './free-stock.dto';
 import { FreeStockPreviewActivityService } from './free-stock-preview-activity.service';
 import { FreeStockService } from './free-stock.service';
-import { FreeStockUploadInterceptor } from './free-stock-upload.interceptor';
+import {
+  FreeStockUploadInterceptor,
+  getFreeStockUploadPath,
+} from './free-stock-upload.interceptor';
 
 const FILE_BODY = {
   type: 'object',
@@ -208,8 +211,10 @@ export class FreeStockController {
     @UploadedFile() file: Express.Multer.File | undefined,
     @Req() req: AuthRequest,
   ) {
+    this.file(file);
+
     return this.service.previewStock(
-      this.file(file).path,
+      getFreeStockUploadPath(req),
       Number(req.user.userId),
     );
   }
@@ -245,7 +250,7 @@ export class FreeStockController {
         'A complete stock snapshot must be confirmed.',
       );
     return this.service.uploadStock(
-      uploaded.path,
+      getFreeStockUploadPath(req),
       this.name(uploaded),
       Number(req.user.userId),
       {
@@ -299,7 +304,7 @@ export class FreeStockController {
   ) {
     const uploaded = this.file(file);
     return this.service.reservationFile(
-      uploaded.path,
+      getFreeStockUploadPath(req),
       Number(req.user.userId),
       false,
       this.name(uploaded),
@@ -321,7 +326,7 @@ export class FreeStockController {
   ) {
     const uploaded = this.file(file);
     return this.service.reservationFile(
-      uploaded.path,
+      getFreeStockUploadPath(req),
       Number(req.user.userId),
       true,
       this.name(uploaded),
@@ -414,7 +419,7 @@ export class FreeStockController {
   ) {
     const uploaded = this.file(file);
     return this.service.previewBulkReservation(
-      uploaded.path,
+      getFreeStockUploadPath(req),
       Number(req.user.userId),
       this.name(uploaded),
       dto.ownerId,
@@ -447,7 +452,7 @@ export class FreeStockController {
   ) {
     const uploaded = this.file(file);
     return this.service.confirmBulkReservation(
-      uploaded.path,
+      getFreeStockUploadPath(req),
       dto.previewToken,
       Number(req.user.userId),
       this.name(uploaded),
@@ -466,8 +471,9 @@ export class FreeStockController {
   }
 
   private file(file: Express.Multer.File | undefined): Express.Multer.File {
-    if (!file?.path || !file.size)
+    if (!file?.size)
       throw new BadRequestException('A non-empty .xlsx file is required.');
+
     return file;
   }
 

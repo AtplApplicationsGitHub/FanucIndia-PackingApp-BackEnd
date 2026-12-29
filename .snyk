@@ -1,0 +1,37 @@
+# Snyk (https://snyk.io) policy file, patches or ignores known vulnerabilities.
+version: v1.25.1
+# ignores vulnerabilities until expiry date; change duration by modifying expiry date
+ignore:
+  SNYK-JS-ADMZIP-21707815:
+    - '*':
+        reason: >-
+          Not currently exploitable. ERP Excel repair operates in memory and
+          does not use extractAllTo. No patched version available.
+        expires: 2027-01-29T00:00:00.000Z
+        created: 2026-12-29T06:19:26.915Z
+  SNYK-JS-ADMZIP-23787353:
+    - '*':
+        reason: >-
+          Not currently exploitable. The application does not use
+          extractAllToAsync. No patched version available.
+        expires: 2027-01-29T00:00:00.000Z
+        created: 2026-12-29T06:19:33.935Z
+  SNYK-JS-JSZIP-24427184:
+    - '*':
+        reason: >-
+          Not currently exploitable based on code review. JSZip is used
+          indirectly through ExcelJS for in-memory workbook processing. ZIP
+          entry names are not used to extract files onto the filesystem. No
+          patched version available.
+        expires: 2027-01-29T00:00:00.000Z
+        created: 2026-12-29T06:25:28.687Z
+  SNYK-JS-PDFKIT-24636267:
+    - '*':
+        reason: >-
+          Not currently exploitable based on code review. Dispatch PDF
+          generation uses only built-in Helvetica and Helvetica-Bold fonts.
+          Custom font embedding and user-supplied fonts are not supported. No
+          patched npm release available.
+        expires: 2027-01-29T00:00:00.000Z
+        created: 2026-12-29T06:28:45.300Z
+patch: {}
