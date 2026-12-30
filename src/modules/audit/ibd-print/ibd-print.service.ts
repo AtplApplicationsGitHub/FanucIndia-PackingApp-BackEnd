@@ -39,6 +39,13 @@ type FilePrintStatus = 'NOT_PRINTED' | 'PENDING' | 'SENT' | 'UNKNOWN';
 const SENT_FILE_LOG = [{ mode: 'ALL', status: 'SENT' }];
 
 const SENT_ROW_LOG = [{ status: 'SENT' }];
+// Require at least one row: an empty upload is never considered printed.
+const ALL_ROWS_SENT: Prisma.IbdPrintUploadWhereInput = {
+  rows: {
+    some: {},
+    every: { printLogs: { array_contains: SENT_ROW_LOG } },
+  },
+};
 function logs(value: Prisma.JsonValue): IbdPrintLog[] {
   return Array.isArray(value) ? (value as unknown as IbdPrintLog[]) : [];
 }
@@ -77,9 +84,14 @@ function uploadSummary<
     printLogs: Prisma.JsonValue;
     rowCount: number;
   },
->(upload: T) {
+>(upload: T, rowCompletion?: ReturnType<typeof latestPrint>) {
   const { printLogs, ...metadata } = upload;
-  const printStatus = filePrintStatus(printLogs);
+  const bulkStatus = filePrintStatus(printLogs);
+  const printStatus = rowCompletion ? 'SENT' : bulkStatus;
+  const printed =
+    bulkStatus === 'SENT'
+      ? latestPrint(printLogs)
+      : (rowCompletion ?? latestPrint(printLogs));
 
   const historyDate = (entry: IbdPrintLog) =>
     entry.printedAt ?? entry.completedAt ?? entry.attemptedAt;
@@ -98,7 +110,7 @@ function uploadSummary<
 
   return {
     ...metadata,
-    ...latestPrint(printLogs),
+    ...printed,
     printStatus,
     canPrint: metadata.rowCount > 0 && printStatus === 'NOT_PRINTED',
     printHistory,
@@ -219,16 +231,7 @@ export class IbdPrintService {
               array_contains: SENT_FILE_LOG,
             },
           },
-          {
-            rows: {
-              some: {},
-              every: {
-                printLogs: {
-                  array_contains: SENT_ROW_LOG,
-                },
-              },
-            },
-          },
+          ALL_ROWS_SENT,
         ],
       };
 
@@ -333,9 +336,15 @@ export class IbdPrintService {
             summariesByUpload.set(row.uploadId, group);
           }
         }
+        const rowCompletions = await this.rowPrintCompletions(
+          tx,
+          uploads
+            .filter((upload) => filePrintStatus(upload.printLogs) !== 'SENT')
+            .map((upload) => upload.id),
+        );
         return {
           data: uploads.map((upload) => ({
-            ...uploadSummary(upload),
+            ...uploadSummary(upload, rowCompletions.get(upload.id)),
             invoiceNumbers: [...(invoicesByUpload.get(upload.id) ?? [])],
             ...(includeInvoiceStatus === 'true'
               ? {
@@ -390,26 +399,65 @@ export class IbdPrintService {
       ];
     }
 
-    const [upload, data, total] = await this.prisma.$transaction(
-      [
-        this.prisma.ibdPrintUpload.findUnique({ where: { id: uploadId } }),
-        this.prisma.ibdPrintRow.findMany({
-          where,
-          skip: (page - 1) * limit,
-          take: limit,
-          orderBy: { rowNumber: 'asc' },
-        }),
-        this.prisma.ibdPrintRow.count({ where }),
-      ],
+    return this.prisma.$transaction(
+      async (tx) => {
+        const [upload, data, total] = await Promise.all([
+          tx.ibdPrintUpload.findUnique({ where: { id: uploadId } }),
+          tx.ibdPrintRow.findMany({
+            where,
+            skip: (page - 1) * limit,
+            take: limit,
+            orderBy: { rowNumber: 'asc' },
+          }),
+          tx.ibdPrintRow.count({ where }),
+        ]);
+        if (!upload)
+          throw new NotFoundException('IBD Print upload was not found.');
+
+        const rowCompletions = await this.rowPrintCompletions(
+          tx,
+          filePrintStatus(upload.printLogs) === 'SENT' ? [] : [upload.id],
+        );
+        return {
+          upload: uploadSummary(upload, rowCompletions.get(upload.id)),
+          data: data.map((row) => rowSummary(row, upload.printLogs)),
+          pagination: pagination(page, limit, total),
+        };
+      },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
-    if (!upload) throw new NotFoundException('IBD Print upload was not found.');
+  }
 
-    return {
-      upload: uploadSummary(upload),
-      data: data.map((row) => rowSummary(row, upload.printLogs)),
-      pagination: pagination(page, limit, total),
-    };
+  // Use the same all-rows predicate as the main tabs. Only read row logs
+  // for completed uploads that do not already have a successful bulk job.
+  private async rowPrintCompletions(
+    tx: Prisma.TransactionClient,
+    uploadIds: number[],
+  ) {
+    const completions = new Map<number, ReturnType<typeof latestPrint>>();
+    if (!uploadIds.length) return completions;
+
+    const completed = await tx.ibdPrintUpload.findMany({
+      where: { id: { in: uploadIds }, ...ALL_ROWS_SENT },
+      select: { id: true, rows: { select: { printLogs: true } } },
+    });
+    for (const upload of completed) {
+      let latest: ReturnType<typeof latestPrint> = {
+        printedBy: null,
+        printedAt: null,
+      };
+      for (const row of upload.rows) {
+        const print = latestPrint(row.printLogs);
+        if (
+          print.printedAt &&
+          (!latest.printedAt || print.printedAt >= latest.printedAt)
+        ) {
+          latest = print;
+        }
+      }
+      completions.set(upload.id, latest);
+    }
+    return completions;
   }
 
   async printData(uploadId: number, rowIds: number[] = []) {
@@ -444,7 +492,11 @@ export class IbdPrintService {
 
         if (
           log.mode === 'ALL' &&
-          filePrintStatus(upload.printLogs) !== 'NOT_PRINTED'
+          (filePrintStatus(upload.printLogs) !== 'NOT_PRINTED' ||
+            (await tx.ibdPrintUpload.findFirst({
+              where: { id: uploadId, ...ALL_ROWS_SENT },
+              select: { id: true },
+            })) !== null)
         ) {
           throw new ConflictException(
             'Full-file printing is already submitted or requires verification. Use the detail page to reprint rows.',
